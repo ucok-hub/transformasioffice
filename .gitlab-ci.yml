@@ -105,7 +105,7 @@ dev_be_deploys:
     - trans-office-dev
   needs: ["dev_be_build"]
 
-dev_fe_build:
+dev_fe_builds:
   stage: build-fe
   image: docker
   services:
