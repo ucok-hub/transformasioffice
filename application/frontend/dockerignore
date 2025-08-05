@@ -1,0 +1,71 @@
+# The .dockerignore file excludes files from the container build process.
+#
+# https://docs.docker.com/engine/reference/builder/#dockerignore-file
+
+# Exclude locally vendored dependencies.
+src/node_modules/
+src/node_modules
+
+# Nuxt dev/build outputs
+src/.output
+src/.data
+src/.nuxt
+src/.nitro
+src/.cache
+src/dist
+
+# Exclude "build-time" ignore files.
+src/.gcloudignore
+
+# Logs
+src/logs
+*.log
+
+# Misc
+src/.DS_Store
+src/*.DS_store
+src/.DS_store?
+.DS_Store
+*.DS_store
+.DS_store?
+src/.fleet
+.fleet
+src/.idea
+.idea
+src/.vscode
+.vscode
+src/nbproject
+nbproject
+
+src/[Tt]humbs.db
+[Tt]humbs.db
+src/[Dd]esktop.ini
+[Dd]esktop.ini
+
+src/Dockerfile*
+src/docker-compose*
+docker-compose*
+src/.dockerignore
+.dockerignore
+
+src/.git
+src/.gitignore
+src/README.md
+src/LICENSE
+src/Makefile
+src/helm-charts
+# src/.env
+src/.editorconfig
+src/.idea
+src/coverage*
+.git
+.gitignore
+README.md
+LICENSE
+Makefile
+helm-charts
+.env
+.editorconfig
+.idea
+coverage*
+src/bun.lockb

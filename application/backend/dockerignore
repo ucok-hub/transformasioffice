@@ -1,0 +1,39 @@
+# The .dockerignore file excludes files from the container build process.
+#
+# https://docs.docker.com/engine/reference/builder/#dockerignore-file
+
+# Exclude locally vendored dependencies.
+src/vendor/
+
+# Exclude "build-time" ignore files.
+.dockerignore
+.gcloudignore
+
+# Exclude "build-time" ignore files.
+src/.dockerignore
+src/.gcloudignore
+
+# Exclude git history and configuration.
+src/.gitignore
+
+# Logs
+src/logs
+*.log
+
+# Misc
+src/.DS_Store
+src/.fleet
+src/.idea
+
+# Editor directories and files
+src/.vscode
+
+#OS
+src/[Tt]humbs.db
+src/[Dd]esktop.ini
+src/*.DS_store
+src/.DS_store?
+
+#IDE
+src/.vscode
+src/nbproject

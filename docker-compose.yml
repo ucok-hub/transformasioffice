@@ -1,0 +1,106 @@
+services:
+  db:
+    container_name: "wika-to-app-db"
+    hostname: "wika-to-app-db"
+    restart: always
+    build:
+      context: ./database
+      shm_size: 256mb
+    env_file:
+      - database.env
+    volumes:
+      - ./database/server/log:/var/log/postgresql
+      - ./database/server/data:/var/lib/postgresql/data
+      - ./database/server/config/pg_hba.conf:/etc/postgresql/pg_hba.conf
+      - ./database/server/config/postgresql.conf:/etc/postgresql/postgresql.conf
+      - ./database/backup/storage:/opt/postgresql/backup/storage
+        - ./database/scripts/init-db.sh:/docker-entrypoint-initdb.d/init-db.sh
+    ports:
+      - "5432:5432"
+    networks:
+      - db-net
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+          cpus: "1"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "sh -c 'PGPASSWORD=$$POSTGRES_PASSWORD /usr/bin/pg_isready -p 7531 -U $$POSTGRES_USER -d $$POSTGRES_DB'",
+        ]
+      interval: 60s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  backend:
+    container_name: "wika-to-app-backend"
+    hostname: "wika-to-app-backend"
+    restart: always
+    build:
+      context: ./application/backend
+    env_file:
+      - database.env
+      - backend.env
+    networks:
+      - db-net
+      - app-net
+    ports:
+      - "5011:5011"
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+          cpus: "1"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "curl",
+          "-f",
+          "http://wika-to-app-backend:5011/api/healthchecker",
+        ]
+      interval: 60s
+      timeout: 10s
+      retries: 5
+      start_period: 10s
+    depends_on:
+      db:
+        condition: service_healthy
+
+  frontend:
+    container_name: "wika-to-app-frontend"
+    hostname: "wika-to-app-frontend"
+    restart: always
+    build:
+      context: ./application/frontend
+    env_file:
+      - frontend.env
+    volumes:
+      - ./application/frontend/uploads:/usr/src/wika-to-frontend/uploads
+    ports:
+      - "3000:3000"
+    networks:
+      - app-net
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: "1"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://wika-to-app-frontend:3000/"]
+      interval: 60s
+      timeout: 10s
+      retries: 5
+      start_period: 10s
+    depends_on:
+      db:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+
+networks:
+  db-net:
+  app-net:
