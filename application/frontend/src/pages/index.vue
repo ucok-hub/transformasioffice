@@ -1,24 +1,26 @@
 <script setup lang="ts">
-import { ref, onMounted } from "vue";
-import LpHeader from "@/components/landingpage/layout/Header.vue";
-import Revolution from "@/components/landingpage/section/Revolution.vue";
-import OurProducts from "@/components/landingpage/section/ourProducts.vue";
-import Features from "@/components/landingpage/section/otherFeatures.vue";
-import UserReview from "@/components/landingpage/section/userReview.vue";
-import Purchase from "@/components/landingpage/section/Purchase.vue";
-import LpFooter from "@/components/landingpage/layout/Footer.vue";
+import { ref, onMounted } from 'vue'
+import LpHeader from '@/components/landingpage/layout/Header.vue'
+import Revolution from '@/components/landingpage/section/Revolution.vue'
+import OurProducts from '@/components/landingpage/section/ourProducts.vue'
+import Features from '@/components/landingpage/section/otherFeatures.vue'
+import UserReview from '@/components/landingpage/section/userReview.vue'
+import Purchase from '@/components/landingpage/section/Purchase.vue'
+import LpFooter from '@/components/landingpage/layout/Footer.vue'
 
-import "aos/dist/aos.css";
-import AOS from "aos";
+import 'aos/dist/aos.css'
+import AOS from 'aos'
+
+console.log()
 
 onMounted(() => {
-  AOS.init();
-});
+  AOS.init()
+})
 
 /*for Blanks LayoutS*/
 definePageMeta({
-  layout: "blank",
-});
+  layout: 'blank',
+})
 </script>
 
 <template>

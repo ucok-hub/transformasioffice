@@ -9,7 +9,7 @@ import (
 	"gorm.io/gorm"
 )
 
-type MenuItemController struct {
+type MenuItemController      struct {
 	DB *gorm.DB
 }
 
