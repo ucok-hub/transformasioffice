@@ -24,7 +24,6 @@ variables:
 # ================================
 # ADVISORY CHECKS (MR ONLY)
 # ================================
-
 advice:go:
   stage: advice
   image: golangci/golangci-lint:latest
@@ -35,40 +34,46 @@ advice:go:
     - apk add --no-cache curl git bash 2>/dev/null || true
     - curl -sfL https://raw.githubusercontent.com/reviewdog/reviewdog/master/install.sh | sh -s -- -b ./bin v${REVIEWDOG_VERSION}
     - export REVIEWDOG_GITLAB_API_TOKEN="$GITLAB_TOKEN"
-  script:
-    - |
-      # -- Tentukan BASE_SHA yang stabil untuk diff MR --
-      BASE_SHA="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"
-      if [ -z "$BASE_SHA" ]; then
-        git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --depth=1 || true
-        BASE_SHA="$(git merge-base FETCH_HEAD "$CI_COMMIT_SHA" || git rev-parse FETCH_HEAD || echo "${CI_MERGE_REQUEST_TARGET_BRANCH_SHA}")"
-      fi
+    - export RD="$CI_PROJECT_DIR/bin/reviewdog"
+  script: |
+    # Tentukan BASE SHA yang stabil
+    BASE_SHA="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"
+    if [ -z "$BASE_SHA" ]; then
+      git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --depth=1 || true
+      BASE_SHA="$(git merge-base FETCH_HEAD "$CI_COMMIT_SHA" || git rev-parse FETCH_HEAD || echo "${CI_MERGE_REQUEST_TARGET_BRANCH_SHA}")"
+    fi
 
-      # Hanya Go files di backend yang berubah
-      CHANGED_GO="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" \
-        | grep -E '^application/backend/.*\.go$' || true)"
+    # File Go yang berubah (hanya di backend)
+    CHANGED_GO="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" | grep -E '^application/backend/.*\.go$' || true)"
+    if [ -z "$CHANGED_GO" ]; then
+      echo "No Go files changed."
+      exit 0
+    fi
+    echo "Changed Go files:"
+    echo "$CHANGED_GO"
 
-      if [ -z "$CHANGED_GO" ]; then
-        echo "No Go files changed."
-        exit 0
-      fi
+    # Cari module root (jika ada go.mod di bawah application/backend)
+    MOD_FILE="$(git ls-files 'application/backend/**/go.mod' | head -n 1 || true)"
+    if [ -n "$MOD_FILE" ]; then
+      MOD_DIR="$(dirname "$MOD_FILE")"
+    else
+      MOD_DIR="application/backend"
+    fi
+    echo "Go lint working dir: $MOD_DIR"
+    cd "$MOD_DIR"
 
-      echo "Changed Go files:"
-      echo "$CHANGED_GO"
+    # Map path absolut -> relatif terhadap MOD_DIR
+    REL_FILES="$(echo "$CHANGED_GO" | sed "s#^$MOD_DIR/##")"
 
-      cd application/backend
-      go env -w CGO_ENABLED=0
-      go mod download
+    # Lint → komentar inline (tanpa 'go mod download')
+    golangci-lint run --out-format checkstyle $REL_FILES \
+      | "$RD" -f=checkstyle -name="golangci-lint" \
+        -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
 
-      # Lint → komentar inline via reviewdog
-      golangci-lint run --out-format checkstyle $(echo "$CHANGED_GO" | sed 's#application/backend/##g') \
-        | .././bin/reviewdog -f=checkstyle -name="golangci-lint" \
-          -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
-
-      # Format diff (gofmt) → komentar inline
-      for f in $(echo "$CHANGED_GO" | sed 's#application/backend/##g'); do gofmt -d "$f"; done \
-        | .././bin/reviewdog -f=diff -name="gofmt" \
-          -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
+    # Format diff → komentar inline
+    for f in $REL_FILES; do gofmt -d "$f"; done \
+      | "$RD" -f=diff -name="gofmt" \
+        -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
 
 advice:frontend:
   stage: advice
