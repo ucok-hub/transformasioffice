@@ -34,7 +34,7 @@ advice:go:
   before_script:
     - apk add --no-cache curl git bash 2>/dev/null || true
     - curl -sfL https://raw.githubusercontent.com/reviewdog/reviewdog/master/install.sh | sh -s -- -b ./bin v${REVIEWDOG_VERSION}
-    - export glpat-PyhBx1z6jxSTv0IQEvxuQm86MQp1OmhtOGM2Cw.01.120sdmqzl="$GITLAB_TOKEN"
+    - export REVIEWDOG_GITLAB_API_TOKEN="glpat-PyhBx1z6jxSTv0IQEvxuQm86MQp1OmhtOGM2Cw.01.120sdmqzl"
   script:
     - |
       # Basis diff: target branch MR
@@ -76,7 +76,7 @@ advice:frontend:
   before_script:
     - apk add --no-cache git curl
     - curl -sfL https://raw.githubusercontent.com/reviewdog/reviewdog/master/install.sh | sh -s -- -b ./bin v${REVIEWDOG_VERSION}
-    - export glpat-PyhBx1z6jxSTv0IQEvxuQm86MQp1OmhtOGM2Cw.01.120sdmqzl="$GITLAB_TOKEN"
+    - export REVIEWDOG_GITLAB_API_TOKEN="glpat-PyhBx1z6jxSTv0IQEvxuQm86MQp1OmhtOGM2Cw.01.120sdmqzl"
   script:
     - |
       # Kembali ke root untuk diff
