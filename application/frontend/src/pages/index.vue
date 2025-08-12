@@ -11,6 +11,8 @@ import LpFooter from "@/components/landingpage/layout/Footer.vue";
 import "aos/dist/aos.css";
 import AOS from "aos";
 
+console.log("debug");
+
 onMounted(() => {
   AOS.init();
 });
