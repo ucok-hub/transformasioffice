@@ -173,7 +173,8 @@ advice:frontend:
       fi
 
       echo "Installing ESLint runtime packages (no-save): $PKGS"
-      npm i --no-save $PKGS
+      npm i --no-save --legacy-peer-deps --ignore-scripts $PKGS
+
 
       echo "Verify plugin resolution (optional):"
       if echo "$PKGS" | grep -q "eslint-plugin-vue"; then
