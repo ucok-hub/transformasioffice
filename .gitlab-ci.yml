@@ -94,13 +94,17 @@ advice:frontend:
       BASE_SHA="$(git merge-base FETCH_HEAD "$CI_COMMIT_SHA" || git rev-parse FETCH_HEAD || echo "${CI_MERGE_REQUEST_TARGET_BRANCH_SHA}")"
     fi
 
-    # --- Cari root FE (folder yang berisi package.json) ---
-    FE_PKG="$(git ls-files 'application/frontend/**/package.json' | head -n 1 || true)"
-    if [ -z "$FE_PKG" ]; then
-      echo "Skip FE advice: no package.json under application/frontend/**"
-      exit 0
+    # --- Tentukan root FE: utamakan application/frontend/package.json ---
+    if [ -f application/frontend/package.json ]; then
+      FE_DIR="application/frontend"
+    else
+      FE_PKG="$(git ls-files 'application/frontend/**/package.json' | head -n 1 || true)"
+      if [ -z "$FE_PKG" ]; then
+        echo "Skip FE advice: no package.json under application/frontend/**"
+        exit 0
+      fi
+      FE_DIR="$(dirname "$FE_PKG")"
     fi
-    FE_DIR="$(dirname "$FE_PKG")"
     echo "Frontend root detected at: $FE_DIR"
 
     # --- Ambil hanya file FE yang berubah di dalam FE_DIR ---
@@ -118,19 +122,18 @@ advice:frontend:
 
     cd "$FE_DIR"
 
-    # --- Install dependency sesuai lockfile ---
+    # --- Install dependency sesuai lockfile dengan mode "longgar" ---
     corepack enable >/dev/null 2>&1 || true
     if [ -f pnpm-lock.yaml ]; then
       npm i -g pnpm@9 >/dev/null 2>&1 || true
       pnpm i --frozen-lockfile || pnpm i
     elif [ -f yarn.lock ]; then
       yarn --version >/dev/null 2>&1 || corepack prepare yarn@stable --activate
-      yarn install --frozen-lockfile || yarn install
+      yarn install --ignore-scripts --frozen-lockfile || yarn install --ignore-scripts
     elif [ -f package-lock.json ]; then
-      npm ci || npm i
+      npm ci --ignore-scripts --legacy-peer-deps || npm i --ignore-scripts --legacy-peer-deps
     else
-      # Tidak ada lockfile: fallback aman
-      npm i
+      npm i --ignore-scripts --legacy-peer-deps
     fi
 
     # Relatifkan path sebelum lint
