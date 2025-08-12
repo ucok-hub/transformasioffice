@@ -10,7 +10,7 @@ import (
 	"gorm.io/gorm"
 )
 
-type NavMenuController struct {
+type NavMenuController struct         {
 	DB *gorm.DB
 }
 
