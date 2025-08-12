@@ -88,6 +88,8 @@ advice:frontend:
     - export REVIEWDOG_GITLAB_API_TOKEN="$GITLAB_TOKEN"
     - export RD="$CI_PROJECT_DIR/bin/reviewdog"
   script: |
+    set -euo pipefail
+
     # --- BASE SHA untuk diff MR ---
     BASE_SHA="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"
     if [ -z "$BASE_SHA" ]; then
@@ -109,8 +111,8 @@ advice:frontend:
     echo "Frontend root detected at: $FE_APP_DIR"
 
     # --- File yang berubah hanya di dalam FE_APP_DIR ---
-    CHANGED_JS_ALL="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" | grep -E "^${FE_APP_DIR}/.*\.(js|ts|vue|cjs|mjs|jsx|tsx)$" || true)"
-    CHANGED_STYLE="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" | grep -E "^${FE_APP_DIR}/.*\.(css|scss|vue)$" || true)"
+    CHANGED_JS_ALL="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" | grep -E "^${FE_APP_DIR}/.*\.(js|ts|vue|cjs|mjs|jsx|tsx)$" | sort -u || true)"
+    CHANGED_STYLE="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" | grep -E "^${FE_APP_DIR}/.*\.(css|scss|vue)$"           | sort -u || true)"
     if [ -z "$CHANGED_JS_ALL" ] && [ -z "$CHANGED_STYLE" ]; then
       echo "No frontend files changed inside $FE_APP_DIR."
       exit 0
@@ -120,6 +122,7 @@ advice:frontend:
     cd "$FE_APP_DIR"
 
     # --- Install deps 'longgar' supaya lint jalan ---
+    set +e
     corepack enable >/dev/null 2>&1 || true
     if [ -f pnpm-lock.yaml ]; then
       npm i -g pnpm@9 >/dev/null 2>&1 || true
@@ -132,6 +135,7 @@ advice:frontend:
     else
       npm i --ignore-scripts --legacy-peer-deps
     fi
+    set -e
 
     # --- Cari config ESLint (flat/legacy) di FE_APP_DIR lalu parent ---
     ESLINT_CONFIG=""
@@ -146,14 +150,34 @@ advice:frontend:
     REL_JS="$(echo "$CHANGED_JS_ALL" | sed "s#^${FE_APP_DIR}/##")"
     REL_STYLE="$(echo "$CHANGED_STYLE" | sed "s#^${FE_APP_DIR}/##")"
 
-    # --- ESLint: paksa plugin resolve ke FE_APP_DIR; pasang plugin Vue jika perlu (tanpa save) ---
+    # --- AUTO-INSTALL plugin ESLint yang dibutuhkan (tanpa menyentuh package.json) ---
     if [ -n "$REL_JS" ] && [ -n "$ESLINT_CONFIG" ]; then
-      # Pasang eslint@8 + vue plugin + parser jika project menyentuh file .vue atau config mengandung plugin vue
+      PKGS="eslint@8"
+      # Vue (.vue atau config referensi plugin/extends vue)
       if echo "$REL_JS" | grep -E '\.vue($|[^a-z])' >/dev/null 2>&1 \
          || grep -qiE "eslint-plugin-vue|plugin:vue/" "$ESLINT_CONFIG"; then
-        npm i --no-save eslint@8 eslint-plugin-vue@^9 vue-eslint-parser@^9 >/dev/null 2>&1 || true
-      else
-        npm i --no-save eslint@8 >/dev/null 2>&1 || true
+        PKGS="$PKGS eslint-plugin-vue@^9 vue-eslint-parser@^9"
+      fi
+      # TypeScript
+      if echo "$REL_JS" | grep -E '\.tsx?$' >/dev/null 2>&1 \
+         || grep -qi "@typescript-eslint" "$ESLINT_CONFIG"; then
+        PKGS="$PKGS @typescript-eslint/parser@^7 @typescript-eslint/eslint-plugin@^7"
+      fi
+      # import plugin
+      if grep -qi "eslint-plugin-import" "$ESLINT_CONFIG"; then
+        PKGS="$PKGS eslint-plugin-import@^2"
+      fi
+      # prettier integration
+      if grep -qiE "eslint-plugin-prettier|eslint-config-prettier|prettier" "$ESLINT_CONFIG"; then
+        PKGS="$PKGS eslint-plugin-prettier@^5 eslint-config-prettier@^9 prettier@^3"
+      fi
+
+      echo "Installing ESLint runtime packages (no-save): $PKGS"
+      npm i --no-save $PKGS
+
+      echo "Verify plugin resolution (optional):"
+      if echo "$PKGS" | grep -q "eslint-plugin-vue"; then
+        node -e "try{require.resolve('eslint-plugin-vue');console.log('eslint-plugin-vue OK')}catch(e){console.error('eslint-plugin-vue MISSING');process.exit(0)}"
       fi
 
       # Jalankan ESLint (legacy/flat kompatibel) + output checkstyle → reviewdog
