@@ -1,4 +1,5 @@
 stages:
+  - advice
   - build-db
   - deploy-db
   - build-be
@@ -6,6 +7,94 @@ stages:
   - build-fe
   - deploy-fe
   - prune-image
+
+# Hanya untuk MR pipeline
+.advice_rules: &advice_rules
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+
+variables:
+  GIT_DEPTH: "0"
+  REVIEWDOG_VERSION: "0.20.4"
+
+advice:go:
+  stage: advice
+  image: golangci/golangci-lint:latest
+  tags: ["trans-office-dev"]
+  <<: *advice_rules
+  allow_failure: true
+  before_script:
+    - go version
+    - apk add --no-cache curl git bash 2>/dev/null || true
+    # install reviewdog
+    - curl -sfL https://raw.githubusercontent.com/reviewdog/reviewdog/master/install.sh \
+      | sh -s -- -b ./bin v${REVIEWDOG_VERSION}
+    # fetch target branch (basis diff)
+    - git fetch --no-tags origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --depth=1 || true
+    - export BASE="origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    # deteksi file .go yang berubah di backend
+    - export CHANGED_GO="$(git diff --name-only "$BASE"... "$CI_COMMIT_SHA" \
+      | grep -E '^application/backend/.*\.go$' || true)"
+  script:
+    - |
+      if [ -z "$CHANGED_GO" ]; then
+        echo "No Go files changed."; exit 0; fi
+      echo "$CHANGED_GO"
+      # Jalankan di folder backend agar modul terdeteksi
+      cd application/backend
+      go env -w CGO_ENABLED=0
+      go mod download
+      # Lint (checkstyle) → reviewdog komentar di MR
+      golangci-lint run --out-format checkstyle $(echo "$CHANGED_GO" | sed 's#application/backend/##g') \
+        | .././bin/reviewdog -f=checkstyle -name="golangci-lint" \
+          -reporter=gitlab-mr-discussion -filter-mode=diff_context \
+          -fail-on-error=false
+      # Format (gofmt) per-file diff → reviewdog
+      for f in $(echo "$CHANGED_GO" | sed 's#application/backend/##g'); do gofmt -d "$f"; done \
+        | .././bin/reviewdog -f=diff -name="gofmt" \
+          -reporter=gitlab-mr-discussion -filter-mode=diff_context \
+          -fail-on-error=false
+
+advice:frontend:
+  stage: advice
+  image: node:20-alpine
+  tags: ["trans-office-dev"]
+  <<: *advice_rules
+  allow_failure: true
+  before_script:
+    - apk add --no-cache git curl
+    - curl -sfL https://raw.githubusercontent.com/reviewdog/reviewdog/master/install.sh \
+      | sh -s -- -b ./bin v${REVIEWDOG_VERSION}
+    - git fetch --no-tags origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --depth=1 || true
+    - export BASE="origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    # deteksi file FE yang berubah
+    - export CHANGED_JS_ALL="$(git diff --name-only "$BASE"... "$CI_COMMIT_SHA" \
+      | grep -E '^application/frontend/.*\.(js|ts|vue|cjs|mjs|jsx|tsx)$' || true)"
+    - export CHANGED_STYLE="$(git diff --name-only "$BASE"... "$CI_COMMIT_SHA" \
+      | grep -E '^application/frontend/.*\.(css|scss|vue)$' || true)"
+    - cd application/frontend
+    # install deps (sesuaikan jika pakai pnpm/yarn)
+    - npm ci --include=dev || npm i --include=dev
+  script:
+    - |
+      if [ -z "$CHANGED_JS_ALL" ] && [ -z "$CHANGED_STYLE" ]; then
+        echo "No frontend files changed."; exit 0; fi
+      # mapping path relatif setelah cd
+      CHANGED_JS=$(echo "$CHANGED_JS_ALL" | sed 's#application/frontend/##g')
+      if [ -n "$CHANGED_JS" ]; then
+        npx -y eslint -f checkstyle $CHANGED_JS \
+          | .././bin/reviewdog -f=checkstyle -name="eslint(+prettier)" \
+            -reporter=gitlab-mr-discussion -filter-mode=diff_context \
+            -fail-on-error=false
+      fi
+      # (opsional) stylelint jika ada di project
+      if npx -y stylelint --version >/dev/null 2>&1 && [ -n "$CHANGED_STYLE" ]; then
+        CHANGED_STYLE_REL=$(echo "$CHANGED_STYLE" | sed 's#application/frontend/##g')
+        npx -y stylelint --formatter checkstyle $CHANGED_STYLE_REL \
+          | .././bin/reviewdog -f=checkstyle -name="stylelint" \
+            -reporter=gitlab-mr-discussion -filter-mode=diff_context \
+            -fail-on-error=false
+      fi
 
 dev_db_build:
   stage: build-db
@@ -25,10 +114,10 @@ dev_db_build:
     - docker compose -f ./docker-compose-override.yml down --remove-orphans db
     - docker compose -f ./docker-compose-override.yml build db
   rules:
-    - if: '$CI_COMMIT_BRANCH == $BRANCH_DEV && $CI_COMMIT_MESSAGE =~ /#db/'
+    - if: "$CI_COMMIT_BRANCH == $BRANCH_DEV && $CI_COMMIT_MESSAGE =~ /#db/"
   tags:
     - trans-office-dev
-    
+
 dev_db_deploy:
   stage: deploy-db
   image: docker
@@ -50,7 +139,7 @@ dev_db_deploy:
     - sleep 15
     - docker ps
   rules:
-    - if: '$CI_COMMIT_BRANCH == $BRANCH_DEV && $CI_COMMIT_MESSAGE =~ /#db/'
+    - if: "$CI_COMMIT_BRANCH == $BRANCH_DEV && $CI_COMMIT_MESSAGE =~ /#db/"
   tags:
     - trans-office-dev
   needs: ["dev_db_build"]
@@ -72,10 +161,10 @@ dev_be_build:
     - docker compose config -o ./docker-compose-override.yml
     - docker compose -f ./docker-compose-override.yml build --pull backend
   rules:
-    - if: '$CI_COMMIT_BRANCH == $BRANCH_DEV && $CI_COMMIT_MESSAGE =~ /#backend/'
+    - if: "$CI_COMMIT_BRANCH == $BRANCH_DEV && $CI_COMMIT_MESSAGE =~ /#backend/"
   tags:
     - trans-office-dev
-    
+
 dev_be_deploys:
   stage: deploy-be
   image: docker
@@ -100,7 +189,7 @@ dev_be_deploys:
     #- docker compose config -o ./docker-compose-override.yml
     #- docker compose -f ./docker-compose-override.yml exec backend go run /usr/src/wika-to-backend/migrate/migrate.go
   rules:
-    - if: '$CI_COMMIT_BRANCH == $BRANCH_DEV && $CI_COMMIT_MESSAGE =~ /#backend/'
+    - if: "$CI_COMMIT_BRANCH == $BRANCH_DEV && $CI_COMMIT_MESSAGE =~ /#backend/"
   tags:
     - trans-office-dev
   needs: ["dev_be_build"]
@@ -124,10 +213,10 @@ dev_fe_build:
     - docker compose config -o ./docker-compose-override.yml
     - docker compose -f ./docker-compose-override.yml build --no-cache --build-arg SSO_URL="$SSONEWPORTAL" --build-arg ENDPOINT_BACKEND="$ENDPOINT_BACKEND" --build-arg SC_KEYZ="$SC_KEY" --pull frontend
   rules:
-    - if: '$CI_COMMIT_BRANCH == $BRANCH_DEV && $CI_COMMIT_MESSAGE =~ /#frontend/'
+    - if: "$CI_COMMIT_BRANCH == $BRANCH_DEV && $CI_COMMIT_MESSAGE =~ /#frontend/"
   tags:
     - trans-office-dev
-    
+
 dev_fe_deploy:
   stage: deploy-fe
   image: docker
@@ -149,7 +238,7 @@ dev_fe_deploy:
     - sleep 30
     - docker ps
   rules:
-    - if: '$CI_COMMIT_BRANCH == $BRANCH_DEV && $CI_COMMIT_MESSAGE =~ /#frontend/'
+    - if: "$CI_COMMIT_BRANCH == $BRANCH_DEV && $CI_COMMIT_MESSAGE =~ /#frontend/"
   tags:
     - trans-office-dev
   needs: ["dev_fe_build"]
@@ -159,7 +248,7 @@ dev_prune_image:
   script:
     - docker image prune -a -f
   rules:
-    - if: '$CI_COMMIT_BRANCH == $BRANCH_DEV && ($CI_COMMIT_MESSAGE =~ /#db/ || $CI_COMMIT_MESSAGE =~ /#backend/ || $CI_COMMIT_MESSAGE =~ /#frontend/)'
+    - if: "$CI_COMMIT_BRANCH == $BRANCH_DEV && ($CI_COMMIT_MESSAGE =~ /#db/ || $CI_COMMIT_MESSAGE =~ /#backend/ || $CI_COMMIT_MESSAGE =~ /#frontend/)"
   tags:
     - trans-office-dev
 
@@ -181,10 +270,10 @@ prod_db_build:
     - docker compose config -o ./docker-compose-override.yml
     - docker compose -f ./docker-compose-override.yml build --pull db
   rules:
-    - if: '$CI_COMMIT_BRANCH == $BRANCH_PROD && $CI_COMMIT_MESSAGE =~ /#db/'
+    - if: "$CI_COMMIT_BRANCH == $BRANCH_PROD && $CI_COMMIT_MESSAGE =~ /#db/"
   tags:
     - trans-office-prod
-    
+
 prod_db_deploy:
   stage: deploy-db
   image: docker
@@ -205,7 +294,7 @@ prod_db_deploy:
     - sleep 15
     - docker ps
   rules:
-    - if: '$CI_COMMIT_BRANCH == $BRANCH_PROD && $CI_COMMIT_MESSAGE =~ /#db/'
+    - if: "$CI_COMMIT_BRANCH == $BRANCH_PROD && $CI_COMMIT_MESSAGE =~ /#db/"
   tags:
     - trans-office-prod
   needs: ["prod_db_build"]
@@ -227,10 +316,10 @@ prod_be_build:
     - docker compose config -o ./docker-compose-override.yml
     - docker compose -f ./docker-compose-override.yml build --pull backend
   rules:
-    - if: '$CI_COMMIT_BRANCH == $BRANCH_PROD && $CI_COMMIT_MESSAGE =~ /#backend/'
+    - if: "$CI_COMMIT_BRANCH == $BRANCH_PROD && $CI_COMMIT_MESSAGE =~ /#backend/"
   tags:
     - trans-office-prod
-    
+
 prod_be_deploy:
   stage: deploy-be
   image: docker
@@ -254,7 +343,7 @@ prod_be_deploy:
     - docker compose config -o ./docker-compose-override.yml
     #- docker compose -f ./docker-compose-override.yml exec backend go run /usr/src/wika-to-backend/migrate/migrate.go
   rules:
-    - if: '$CI_COMMIT_BRANCH == $BRANCH_PROD && $CI_COMMIT_MESSAGE =~ /#backend/'
+    - if: "$CI_COMMIT_BRANCH == $BRANCH_PROD && $CI_COMMIT_MESSAGE =~ /#backend/"
   tags:
     - trans-office-prod
   needs: ["prod_be_build"]
@@ -278,10 +367,10 @@ prod_fe_build:
     - docker compose config -o ./docker-compose-override.yml
     - docker compose -f ./docker-compose-override.yml build --no-cache --build-arg SSO_URL="$SSOWZONE" --build-arg ENDPOINT_BACKEND="$ENDPOINT_BACKEND" --build-arg SC_KEYZ="$SC_KEY_PROD" --pull frontend
   rules:
-    - if: '$CI_COMMIT_BRANCH == $BRANCH_PROD && $CI_COMMIT_MESSAGE =~ /#frontend/'
+    - if: "$CI_COMMIT_BRANCH == $BRANCH_PROD && $CI_COMMIT_MESSAGE =~ /#frontend/"
   tags:
     - trans-office-prod
-    
+
 prod_fe_deploy:
   stage: deploy-fe
   image: docker
@@ -303,7 +392,7 @@ prod_fe_deploy:
     - sleep 30
     - docker ps
   rules:
-    - if: '$CI_COMMIT_BRANCH == $BRANCH_PROD && $CI_COMMIT_MESSAGE =~ /#frontend/'
+    - if: "$CI_COMMIT_BRANCH == $BRANCH_PROD && $CI_COMMIT_MESSAGE =~ /#frontend/"
   tags:
     - trans-office-prod
   needs: ["prod_fe_build"]
@@ -313,6 +402,6 @@ prod_prune_image:
   script:
     - docker image prune -a -f
   rules:
-    - if: '$CI_COMMIT_BRANCH == $BRANCH_PROD && ($CI_COMMIT_MESSAGE =~ /#db/ || $CI_COMMIT_MESSAGE =~ /#backend/ || $CI_COMMIT_MESSAGE =~ /#frontend/)'
+    - if: "$CI_COMMIT_BRANCH == $BRANCH_PROD && ($CI_COMMIT_MESSAGE =~ /#db/ || $CI_COMMIT_MESSAGE =~ /#backend/ || $CI_COMMIT_MESSAGE =~ /#frontend/)"
   tags:
     - trans-office-prod
