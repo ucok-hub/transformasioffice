@@ -34,15 +34,18 @@ advice:go:
   before_script:
     - apk add --no-cache curl git bash 2>/dev/null || true
     - curl -sfL https://raw.githubusercontent.com/reviewdog/reviewdog/master/install.sh | sh -s -- -b ./bin v${REVIEWDOG_VERSION}
-    - export REVIEWDOG_GITLAB_API_TOKEN="glpat-PyhBx1z6jxSTv0IQEvxuQm86MQp1OmhtOGM2Cw.01.120sdmqzl"
+    - export REVIEWDOG_GITLAB_API_TOKEN="$GITLAB_TOKEN"
   script:
     - |
-      # Basis diff: target branch MR
-      git fetch --no-tags origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --depth=1 || true
-      BASE="origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+      # -- Tentukan BASE_SHA yang stabil untuk diff MR --
+      BASE_SHA="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"
+      if [ -z "$BASE_SHA" ]; then
+        git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --depth=1 || true
+        BASE_SHA="$(git merge-base FETCH_HEAD "$CI_COMMIT_SHA" || git rev-parse FETCH_HEAD || echo "${CI_MERGE_REQUEST_TARGET_BRANCH_SHA}")"
+      fi
 
-      # Hanya Go file di backend yang berubah
-      CHANGED_GO="$(git diff --name-only "$BASE"... "$CI_COMMIT_SHA" \
+      # Hanya Go files di backend yang berubah
+      CHANGED_GO="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" \
         | grep -E '^application/backend/.*\.go$' || true)"
 
       if [ -z "$CHANGED_GO" ]; then
@@ -76,17 +79,20 @@ advice:frontend:
   before_script:
     - apk add --no-cache git curl
     - curl -sfL https://raw.githubusercontent.com/reviewdog/reviewdog/master/install.sh | sh -s -- -b ./bin v${REVIEWDOG_VERSION}
-    - export REVIEWDOG_GITLAB_API_TOKEN="glpat-PyhBx1z6jxSTv0IQEvxuQm86MQp1OmhtOGM2Cw.01.120sdmqzl"
+    - export REVIEWDOG_GITLAB_API_TOKEN="$GITLAB_TOKEN"
   script:
     - |
-      # Kembali ke root untuk diff
-      git fetch --no-tags origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --depth=1 || true
-      BASE="origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+      # -- Tentukan BASE_SHA yang stabil untuk diff MR --
+      BASE_SHA="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"
+      if [ -z "$BASE_SHA" ]; then
+        git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --depth=1 || true
+        BASE_SHA="$(git merge-base FETCH_HEAD "$CI_COMMIT_SHA" || git rev-parse FETCH_HEAD || echo "${CI_MERGE_REQUEST_TARGET_BRANCH_SHA}")"
+      fi
 
       # Deteksi perubahan FE
-      CHANGED_JS_ALL="$(git diff --name-only "$BASE"... "$CI_COMMIT_SHA" \
+      CHANGED_JS_ALL="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" \
         | grep -E '^application/frontend/.*\.(js|ts|vue|cjs|mjs|jsx|tsx)$' || true)"
-      CHANGED_STYLE="$(git diff --name-only "$BASE"... "$CI_COMMIT_SHA" \
+      CHANGED_STYLE="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" \
         | grep -E '^application/frontend/.*\.(css|scss|vue)$' || true)"
 
       if [ -z "$CHANGED_JS_ALL" ] && [ -z "$CHANGED_STYLE" ]; then
