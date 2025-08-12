@@ -1,5 +1,5 @@
 package controllers
-
+fmt.Println("debug")
 import (
 	"fmt"
 	"net/http"

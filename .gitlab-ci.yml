@@ -1,3 +1,5 @@
+# ====== Pipelines WIKA (FULL) + Advisory Checks (MR-only, non-blocking) ======
+
 stages:
   - advice
   - build-db
@@ -8,14 +10,20 @@ stages:
   - deploy-fe
   - prune-image
 
-# Hanya untuk MR pipeline
+# Hanya jalan di Merge Request pipeline (untuk komentar otomatis)
 .advice_rules: &advice_rules
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
 
 variables:
+  # Penting untuk diff & fetch
   GIT_DEPTH: "0"
-  REVIEWDOG_VERSION: "0.20.4"
+  # Versi reviewdog (komentar otomatis ke MR)
+  REVIEWDOG_VERSION: "0.20.3"
+
+# ================================
+# ADVISORY CHECKS (MR ONLY)
+# ================================
 
 advice:go:
   stage: advice
@@ -24,36 +32,43 @@ advice:go:
   <<: *advice_rules
   allow_failure: true
   before_script:
-    - go version
     - apk add --no-cache curl git bash 2>/dev/null || true
-    # install reviewdog
-    - curl -sfL https://raw.githubusercontent.com/reviewdog/reviewdog/master/install.sh \
-      | sh -s -- -b ./bin v${REVIEWDOG_VERSION}
-    # fetch target branch (basis diff)
-    - git fetch --no-tags origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --depth=1 || true
-    - export BASE="origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
-    # deteksi file .go yang berubah di backend
-    - export CHANGED_GO="$(git diff --name-only "$BASE"... "$CI_COMMIT_SHA" \
-      | grep -E '^application/backend/.*\.go$' || true)"
+    - curl -sfL https://raw.githubusercontent.com/reviewdog/reviewdog/master/install.sh | sh -s -- -b ./bin v${REVIEWDOG_VERSION}
+    - export REVIEWDOG_GITLAB_API_TOKEN="$GITLAB_TOKEN"
   script:
     - |
+      # -- Tentukan BASE_SHA yang stabil untuk diff MR --
+      BASE_SHA="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"
+      if [ -z "$BASE_SHA" ]; then
+        git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --depth=1 || true
+        BASE_SHA="$(git merge-base FETCH_HEAD "$CI_COMMIT_SHA" || git rev-parse FETCH_HEAD || echo "${CI_MERGE_REQUEST_TARGET_BRANCH_SHA}")"
+      fi
+
+      # Hanya Go files di backend yang berubah
+      CHANGED_GO="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" \
+        | grep -E '^application/backend/.*\.go$' || true)"
+
       if [ -z "$CHANGED_GO" ]; then
-        echo "No Go files changed."; exit 0; fi
+        echo "No Go files changed."
+        exit 0
+      fi
+
+      echo "Changed Go files:"
       echo "$CHANGED_GO"
-      # Jalankan di folder backend agar modul terdeteksi
+
       cd application/backend
       go env -w CGO_ENABLED=0
       go mod download
-      # Lint (checkstyle) → reviewdog komentar di MR
+
+      # Lint → komentar inline via reviewdog
       golangci-lint run --out-format checkstyle $(echo "$CHANGED_GO" | sed 's#application/backend/##g') \
         | .././bin/reviewdog -f=checkstyle -name="golangci-lint" \
-          -reporter=gitlab-mr-discussion -filter-mode=diff_context \
-          -fail-on-error=false
-      # Format (gofmt) per-file diff → reviewdog
+          -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
+
+      # Format diff (gofmt) → komentar inline
       for f in $(echo "$CHANGED_GO" | sed 's#application/backend/##g'); do gofmt -d "$f"; done \
         | .././bin/reviewdog -f=diff -name="gofmt" \
-          -reporter=gitlab-mr-discussion -filter-mode=diff_context \
-          -fail-on-error=false
+          -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
 
 advice:frontend:
   stage: advice
@@ -63,38 +78,68 @@ advice:frontend:
   allow_failure: true
   before_script:
     - apk add --no-cache git curl
-    - curl -sfL https://raw.githubusercontent.com/reviewdog/reviewdog/master/install.sh \
-      | sh -s -- -b ./bin v${REVIEWDOG_VERSION}
-    - git fetch --no-tags origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --depth=1 || true
-    - export BASE="origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
-    # deteksi file FE yang berubah
-    - export CHANGED_JS_ALL="$(git diff --name-only "$BASE"... "$CI_COMMIT_SHA" \
-      | grep -E '^application/frontend/.*\.(js|ts|vue|cjs|mjs|jsx|tsx)$' || true)"
-    - export CHANGED_STYLE="$(git diff --name-only "$BASE"... "$CI_COMMIT_SHA" \
-      | grep -E '^application/frontend/.*\.(css|scss|vue)$' || true)"
-    - cd application/frontend
-    # install deps (sesuaikan jika pakai pnpm/yarn)
-    - npm ci --include=dev || npm i --include=dev
+    - curl -sfL https://raw.githubusercontent.com/reviewdog/reviewdog/master/install.sh | sh -s -- -b ./bin v${REVIEWDOG_VERSION}
+    - export REVIEWDOG_GITLAB_API_TOKEN="$GITLAB_TOKEN"
   script:
     - |
+      # -- Tentukan BASE_SHA yang stabil untuk diff MR --
+      BASE_SHA="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"
+      if [ -z "$BASE_SHA" ]; then
+        git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --depth=1 || true
+        BASE_SHA="$(git merge-base FETCH_HEAD "$CI_COMMIT_SHA" || git rev-parse FETCH_HEAD || echo "${CI_MERGE_REQUEST_TARGET_BRANCH_SHA}")"
+      fi
+
+      # Deteksi perubahan FE
+      CHANGED_JS_ALL="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" \
+        | grep -E '^application/frontend/.*\.(js|ts|vue|cjs|mjs|jsx|tsx)$' || true)"
+      CHANGED_STYLE="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" \
+        | grep -E '^application/frontend/.*\.(css|scss|vue)$' || true)"
+
       if [ -z "$CHANGED_JS_ALL" ] && [ -z "$CHANGED_STYLE" ]; then
-        echo "No frontend files changed."; exit 0; fi
-      # mapping path relatif setelah cd
-      CHANGED_JS=$(echo "$CHANGED_JS_ALL" | sed 's#application/frontend/##g')
-      if [ -n "$CHANGED_JS" ]; then
+        echo "No frontend files changed."
+        exit 0
+      fi
+
+      echo "Changed FE files:"
+      echo "$CHANGED_JS_ALL"
+      echo "$CHANGED_STYLE"
+
+      cd application/frontend
+      npm ci --include=dev || npm i --include=dev
+
+      # ESLint (+Prettier) → komentar inline
+      if [ -n "$CHANGED_JS_ALL" ]; then
+        CHANGED_JS=$(echo "$CHANGED_JS_ALL" | sed 's#application/frontend/##g')
         npx -y eslint -f checkstyle $CHANGED_JS \
           | .././bin/reviewdog -f=checkstyle -name="eslint(+prettier)" \
-            -reporter=gitlab-mr-discussion -filter-mode=diff_context \
-            -fail-on-error=false
+            -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
       fi
-      # (opsional) stylelint jika ada di project
+
+      # Stylelint (jika tersedia) → komentar inline
       if npx -y stylelint --version >/dev/null 2>&1 && [ -n "$CHANGED_STYLE" ]; then
         CHANGED_STYLE_REL=$(echo "$CHANGED_STYLE" | sed 's#application/frontend/##g')
         npx -y stylelint --formatter checkstyle $CHANGED_STYLE_REL \
           | .././bin/reviewdog -f=checkstyle -name="stylelint" \
-            -reporter=gitlab-mr-discussion -filter-mode=diff_context \
-            -fail-on-error=false
+            -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
       fi
+
+# (Opsional) Level-3 secrets scan, aktifkan nanti:
+# advice:secrets:
+#   stage: advice
+#   image: zricethezav/gitleaks:latest
+#   tags: [ "trans-office-dev" ]
+#   <<: *advice_rules
+#   allow_failure: true
+#   script:
+#     - gitleaks detect --redact --exit-code 0
+#   artifacts:
+#     when: always
+#     paths: [ "gitleaks*.json", "gitleaks*.sarif" ]
+#     expire_in: 7 days
+
+# ================================
+# EXISTING DEV/PROD PIPELINE (UNCHANGED)
+# ================================
 
 dev_db_build:
   stage: build-db
@@ -165,7 +210,7 @@ dev_be_build:
   tags:
     - trans-office-dev
 
-dev_be_deploys:
+dev_be_deploy:
   stage: deploy-be
   image: docker
   services:
@@ -185,9 +230,9 @@ dev_be_deploys:
   after_script:
     - sleep 30
     - docker ps
-    #- cd /home/container/wika-to-app
-    #- docker compose config -o ./docker-compose-override.yml
-    #- docker compose -f ./docker-compose-override.yml exec backend go run /usr/src/wika-to-backend/migrate/migrate.go
+    # - cd /home/container/wika-to-app
+    # - docker compose config -o ./docker-compose-override.yml
+    # - docker compose -f ./docker-compose-override.yml exec backend go run /usr/src/wika-to-backend/migrate/migrate.go
   rules:
     - if: "$CI_COMMIT_BRANCH == $BRANCH_DEV && $CI_COMMIT_MESSAGE =~ /#backend/"
   tags:
@@ -252,7 +297,10 @@ dev_prune_image:
   tags:
     - trans-office-dev
 
-# untuk PROD
+# ================================
+# PROD
+# ================================
+
 prod_db_build:
   stage: build-db
   image: docker
@@ -341,7 +389,7 @@ prod_be_deploy:
     - docker ps
     - cd /home/container/wika-to-app
     - docker compose config -o ./docker-compose-override.yml
-    #- docker compose -f ./docker-compose-override.yml exec backend go run /usr/src/wika-to-backend/migrate/migrate.go
+    # - docker compose -f ./docker-compose-override.yml exec backend go run /usr/src/wika-to-backend/migrate/migrate.go
   rules:
     - if: "$CI_COMMIT_BRANCH == $BRANCH_PROD && $CI_COMMIT_MESSAGE =~ /#backend/"
   tags:

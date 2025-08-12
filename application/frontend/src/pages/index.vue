@@ -13,6 +13,8 @@ import AOS from 'aos'
 
 console.log()
 
+console.log("debug");
+
 onMounted(() => {
   AOS.init()
 })
