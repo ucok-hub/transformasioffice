@@ -87,14 +87,14 @@ advice:frontend:
     - export REVIEWDOG_GITLAB_API_TOKEN="$GITLAB_TOKEN"
     - export RD="$CI_PROJECT_DIR/bin/reviewdog"
   script: |
-    # --- Tentukan BASE SHA yang stabil untuk diff MR ---
+    # --- BASE SHA untuk diff MR ---
     BASE_SHA="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"
     if [ -z "$BASE_SHA" ]; then
       git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --depth=1 || true
       BASE_SHA="$(git merge-base FETCH_HEAD "$CI_COMMIT_SHA" || git rev-parse FETCH_HEAD || echo "${CI_MERGE_REQUEST_TARGET_BRANCH_SHA}")"
     fi
 
-    # --- Tentukan root FE: utamakan application/frontend/package.json ---
+    # --- Root FE: utamakan application/frontend ---
     if [ -f application/frontend/package.json ]; then
       FE_DIR="application/frontend"
     else
@@ -107,22 +107,18 @@ advice:frontend:
     fi
     echo "Frontend root detected at: $FE_DIR"
 
-    # --- Ambil hanya file FE yang berubah di dalam FE_DIR ---
+    # --- File berubah di dalam FE_DIR ---
     CHANGED_JS_ALL="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" | grep -E "^${FE_DIR}/.*\.(js|ts|vue|cjs|mjs|jsx|tsx)$" || true)"
     CHANGED_STYLE="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" | grep -E "^${FE_DIR}/.*\.(css|scss|vue)$" || true)"
-
     if [ -z "$CHANGED_JS_ALL" ] && [ -z "$CHANGED_STYLE" ]; then
       echo "No frontend files changed inside $FE_DIR."
       exit 0
     fi
-
-    echo "Changed FE files:"
-    echo "$CHANGED_JS_ALL"
-    echo "$CHANGED_STYLE"
+    echo "Changed FE files:"; echo "$CHANGED_JS_ALL"; echo "$CHANGED_STYLE"
 
     cd "$FE_DIR"
 
-    # --- Install dependency sesuai lockfile dengan mode "longgar" ---
+    # --- Install dependency 'longgar' supaya lint jalan ---
     corepack enable >/dev/null 2>&1 || true
     if [ -f pnpm-lock.yaml ]; then
       npm i -g pnpm@9 >/dev/null 2>&1 || true
@@ -136,21 +132,35 @@ advice:frontend:
       npm i --ignore-scripts --legacy-peer-deps
     fi
 
+    # --- Cari config ESLint (flat atau legacy) ---
+    # Prioritas: eslint.config.* di FE_DIR lalu parent; fallback: .eslintrc.*
+    ESLINT_CONFIG=""
+    for base in "." ".."; do
+      for name in eslint.config.js eslint.config.mjs eslint.config.cjs .eslintrc.cjs .eslintrc.js .eslintrc.json; do
+        if [ -f "$base/$name" ]; then ESLINT_CONFIG="$base/$name"; break; fi
+      done
+      [ -n "$ESLINT_CONFIG" ] && break
+    done
+
     # Relatifkan path sebelum lint
     REL_JS="$(echo "$CHANGED_JS_ALL" | sed "s#^${FE_DIR}/##")"
     REL_STYLE="$(echo "$CHANGED_STYLE" | sed "s#^${FE_DIR}/##")"
 
-    # ESLint → komentar inline
+    # --- ESLint (paksa v8 agar .eslintrc.* tetap didukung) ---
     if [ -n "$REL_JS" ]; then
-      npx -y eslint -f checkstyle $REL_JS \
-        | "$RD" -f=checkstyle -name="eslint(+prettier)" \
-          -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
+      if [ -n "$ESLINT_CONFIG" ]; then
+        npx -y eslint@8 -c "$ESLINT_CONFIG" -f checkstyle $REL_JS \
+          | "$RD" -f=checkstyle -name="eslint(+prettier)" \
+            -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
+      else
+        echo "Skip ESLint: no config found near $FE_DIR"
+      fi
     fi
 
-    # Stylelint (jika tersedia) → komentar inline
+    # --- Stylelint (jika tersedia) dgn output JSON → reviewdog parser 'stylelint' ---
     if npx -y stylelint --version >/dev/null 2>&1 && [ -n "$REL_STYLE" ]; then
-      npx -y stylelint --formatter checkstyle $REL_STYLE \
-        | "$RD" -f=checkstyle -name="stylelint" \
+      npx -y stylelint -f json $REL_STYLE \
+        | "$RD" -f=stylelint -name="stylelint" \
           -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
     fi
 
