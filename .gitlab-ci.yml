@@ -15,7 +15,7 @@ stages:
 
 variables:
   GIT_DEPTH: "0"
-  REVIEWDOG_VERSION: "0.20.4"
+  REVIEWDOG_VERSION: "latest"
 
 advice:go:
   stage: advice
