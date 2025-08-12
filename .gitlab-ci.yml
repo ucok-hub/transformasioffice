@@ -85,48 +85,71 @@ advice:frontend:
     - apk add --no-cache git curl
     - curl -sfL https://raw.githubusercontent.com/reviewdog/reviewdog/master/install.sh | sh -s -- -b ./bin v${REVIEWDOG_VERSION}
     - export REVIEWDOG_GITLAB_API_TOKEN="$GITLAB_TOKEN"
-  script:
-    - |
-      # -- Tentukan BASE_SHA yang stabil untuk diff MR --
-      BASE_SHA="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"
-      if [ -z "$BASE_SHA" ]; then
-        git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --depth=1 || true
-        BASE_SHA="$(git merge-base FETCH_HEAD "$CI_COMMIT_SHA" || git rev-parse FETCH_HEAD || echo "${CI_MERGE_REQUEST_TARGET_BRANCH_SHA}")"
-      fi
+    - export RD="$CI_PROJECT_DIR/bin/reviewdog"
+  script: |
+    # --- Tentukan BASE SHA yang stabil untuk diff MR ---
+    BASE_SHA="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"
+    if [ -z "$BASE_SHA" ]; then
+      git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --depth=1 || true
+      BASE_SHA="$(git merge-base FETCH_HEAD "$CI_COMMIT_SHA" || git rev-parse FETCH_HEAD || echo "${CI_MERGE_REQUEST_TARGET_BRANCH_SHA}")"
+    fi
 
-      # Deteksi perubahan FE
-      CHANGED_JS_ALL="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" \
-        | grep -E '^application/frontend/.*\.(js|ts|vue|cjs|mjs|jsx|tsx)$' || true)"
-      CHANGED_STYLE="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" \
-        | grep -E '^application/frontend/.*\.(css|scss|vue)$' || true)"
+    # --- Cari root FE (folder yang berisi package.json) ---
+    FE_PKG="$(git ls-files 'application/frontend/**/package.json' | head -n 1 || true)"
+    if [ -z "$FE_PKG" ]; then
+      echo "Skip FE advice: no package.json under application/frontend/**"
+      exit 0
+    fi
+    FE_DIR="$(dirname "$FE_PKG")"
+    echo "Frontend root detected at: $FE_DIR"
 
-      if [ -z "$CHANGED_JS_ALL" ] && [ -z "$CHANGED_STYLE" ]; then
-        echo "No frontend files changed."
-        exit 0
-      fi
+    # --- Ambil hanya file FE yang berubah di dalam FE_DIR ---
+    CHANGED_JS_ALL="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" | grep -E "^${FE_DIR}/.*\.(js|ts|vue|cjs|mjs|jsx|tsx)$" || true)"
+    CHANGED_STYLE="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" | grep -E "^${FE_DIR}/.*\.(css|scss|vue)$" || true)"
 
-      echo "Changed FE files:"
-      echo "$CHANGED_JS_ALL"
-      echo "$CHANGED_STYLE"
+    if [ -z "$CHANGED_JS_ALL" ] && [ -z "$CHANGED_STYLE" ]; then
+      echo "No frontend files changed inside $FE_DIR."
+      exit 0
+    fi
 
-      cd application/frontend
-      npm ci --include=dev || npm i --include=dev
+    echo "Changed FE files:"
+    echo "$CHANGED_JS_ALL"
+    echo "$CHANGED_STYLE"
 
-      # ESLint (+Prettier) → komentar inline
-      if [ -n "$CHANGED_JS_ALL" ]; then
-        CHANGED_JS=$(echo "$CHANGED_JS_ALL" | sed 's#application/frontend/##g')
-        npx -y eslint -f checkstyle $CHANGED_JS \
-          | .././bin/reviewdog -f=checkstyle -name="eslint(+prettier)" \
-            -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
-      fi
+    cd "$FE_DIR"
 
-      # Stylelint (jika tersedia) → komentar inline
-      if npx -y stylelint --version >/dev/null 2>&1 && [ -n "$CHANGED_STYLE" ]; then
-        CHANGED_STYLE_REL=$(echo "$CHANGED_STYLE" | sed 's#application/frontend/##g')
-        npx -y stylelint --formatter checkstyle $CHANGED_STYLE_REL \
-          | .././bin/reviewdog -f=checkstyle -name="stylelint" \
-            -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
-      fi
+    # --- Install dependency sesuai lockfile ---
+    corepack enable >/dev/null 2>&1 || true
+    if [ -f pnpm-lock.yaml ]; then
+      npm i -g pnpm@9 >/dev/null 2>&1 || true
+      pnpm i --frozen-lockfile || pnpm i
+    elif [ -f yarn.lock ]; then
+      yarn --version >/dev/null 2>&1 || corepack prepare yarn@stable --activate
+      yarn install --frozen-lockfile || yarn install
+    elif [ -f package-lock.json ]; then
+      npm ci || npm i
+    else
+      # Tidak ada lockfile: fallback aman
+      npm i
+    fi
+
+    # Relatifkan path sebelum lint
+    REL_JS="$(echo "$CHANGED_JS_ALL" | sed "s#^${FE_DIR}/##")"
+    REL_STYLE="$(echo "$CHANGED_STYLE" | sed "s#^${FE_DIR}/##")"
+
+    # ESLint → komentar inline
+    if [ -n "$REL_JS" ]; then
+      npx -y eslint -f checkstyle $REL_JS \
+        | "$RD" -f=checkstyle -name="eslint(+prettier)" \
+          -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
+    fi
+
+    # Stylelint (jika tersedia) → komentar inline
+    if npx -y stylelint --version >/dev/null 2>&1 && [ -n "$REL_STYLE" ]; then
+      npx -y stylelint --formatter checkstyle $REL_STYLE \
+        | "$RD" -f=checkstyle -name="stylelint" \
+          -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
+    fi
 
 # (Opsional) Level-3 secrets scan, aktifkan nanti:
 # advice:secrets:
