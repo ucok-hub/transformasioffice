@@ -1,0 +1,8 @@
+# application/frontend/src/.eslintignore
+node_modules
+.nuxt
+.output
+dist
+build
+coverage
+.eslintrc.cjs

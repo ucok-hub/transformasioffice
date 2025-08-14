@@ -77,7 +77,8 @@ advice:go:
 advice:frontend:
   stage: advice
   image: node:20-alpine
-  tags: ["trans-office-dev"]
+  tags:
+    - trans-office-dev
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
   allow_failure: true
@@ -107,22 +108,24 @@ advice:frontend:
       fi
       echo "Frontend root detected at: $FE_APP_DIR"
 
-    # ==== Diff filter ====
+    # ==== Diff filter (exclude .eslintrc.*) ====
     - |
       CHANGED_JS_ALL="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" \
-        | grep -E "^${FE_APP_DIR}/.*\.(js|ts|vue|cjs|mjs|jsx|tsx)$" | sort -u || true)"
+        | grep -E "^${FE_APP_DIR}/.*\.(js|ts|vue|cjs|mjs|jsx|tsx)$" \
+        | grep -Ev "/\.eslintrc\.(cjs|js|json)$" \
+        | sort -u || true)"
       CHANGED_STYLE="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" \
-        | grep -E "^${FE_APP_DIR}/.*\.(css|scss|vue)$" | sort -u || true)"
+        | grep -E "^${FE_APP_DIR}/.*\.(css|scss|vue)$" \
+        | sort -u || true)"
       if [ -z "$CHANGED_JS_ALL" ] && [ -z "$CHANGED_STYLE" ]; then
         echo "No frontend files changed inside ${FE_APP_DIR}."
         exit 0
       fi
       echo "Changed FE files:"; echo "$CHANGED_JS_ALL"; echo "$CHANGED_STYLE"
 
-    # ==== Install deps (deterministic) ====
+    # ==== Install deps (deterministic kalau ada lockfile) ====
     - |
       if [ -f "$FE_APP_DIR/package-lock.json" ]; then
-        export npm_config_legacy_peer_deps=true
         npm ci --prefix "$FE_APP_DIR" --ignore-scripts
       else
         echo "No lockfile in $FE_APP_DIR. Fallback to npm i (non-deterministic)."
@@ -137,20 +140,20 @@ advice:frontend:
         exit 0
       fi
 
-    # ==== Jalankan ESLint (pastikan plugin import tersedia) ====
+    # ==== Run ESLint (guard: pastikan plugin tersedia) ====
     - |
       REL_JS="$(echo "$CHANGED_JS_ALL" | sed "s#^${FE_APP_DIR}/##")"
       cd "$FE_APP_DIR"
-      # Guard: pasang paket runtime (no-save) untuk jaga-jaga
       npm i --no-save --ignore-scripts --legacy-peer-deps \
-        eslint@8 eslint-plugin-vue@^9 vue-eslint-parser@^9 \
+        eslint@^8 eslint-plugin-vue@^9 vue-eslint-parser@^9 \
         @typescript-eslint/parser@^7 @typescript-eslint/eslint-plugin@^7 typescript@^5 \
         eslint-plugin-import@^2 eslint-import-resolver-typescript@^3 \
-        eslint-config-prettier@^9 eslint-plugin-prettier@^5 prettier@^3
+        @vue/eslint-config-typescript@^11 @vue/eslint-config-prettier@^10 \
+        prettier@^3 eslint-config-prettier@^9 || true
       if [ -n "$REL_JS" ]; then
         npx eslint -c ".eslintrc.cjs" -f checkstyle $REL_JS \
-          | "$RD" -f=checkstyle -name="eslint(+prettier)" \
-            -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
+          | "$RD" -f=checkstyle -name="eslint" \
+            -reporter=gitlab-mr-comment -filter-mode=diff_context -fail-on-error=false || true
       else
         echo "Skip ESLint: no JS/TS/Vue files changed."
       fi
@@ -165,7 +168,7 @@ advice:frontend:
       if [ -n "$HAS_STYLELINT_CFG" ] && [ -n "$REL_STYLE" ]; then
         npx -y stylelint -f json $REL_STYLE \
           | "$RD" -f=stylelint -name="stylelint" \
-            -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
+            -reporter=gitlab-mr-comment -filter-mode=diff_context -fail-on-error=false || true
       else
         echo "Skip Stylelint: no config or no matching files."
       fi
