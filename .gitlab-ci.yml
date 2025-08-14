@@ -87,7 +87,8 @@ advice:frontend:
     - curl -sfL https://raw.githubusercontent.com/reviewdog/reviewdog/master/install.sh | sh -s -- -b ./bin v${REVIEWDOG_VERSION}
     - export REVIEWDOG_GITLAB_API_TOKEN="$GITLAB_TOKEN"
     - export RD="$CI_PROJECT_DIR/bin/reviewdog"
-    - npm install --save-dev @vue/eslint-config-typescript
+    # ❌ HAPUS baris di bawah ini dari versi kamu:
+    # - npm install --save-dev @vue/eslint-config-typescript
   script:
     - set -e
     - |
@@ -150,28 +151,42 @@ advice:frontend:
         export npm_config_legacy_peer_deps=true
         export npm_config_ignore_scripts=true
         PKGS="eslint@8"
+
+        # Vue
         if echo "$REL_JS" | grep -E '\.vue($|[^a-z])' >/dev/null 2>&1 || grep -qiE "eslint-plugin-vue|plugin:vue/" "$ESLINT_CONFIG"; then
           PKGS="$PKGS eslint-plugin-vue@^9 vue-eslint-parser@^9"
         fi
+        # TS
         if echo "$REL_JS" | grep -E '\.tsx?$' >/dev/null 2>&1 || grep -qi "@typescript-eslint" "$ESLINT_CONFIG"; then
           PKGS="$PKGS @typescript-eslint/parser@^7 @typescript-eslint/eslint-plugin@^7 typescript@^5"
         fi
+        # Vue TS shareable config (legacy vs latest)
         if grep -qi "@vue/eslint-config-typescript" "$ESLINT_CONFIG"; then
-          PKGS="$PKGS @vue/eslint-config-typescript@latest"
+          if grep -qi "@vue/eslint-config-typescript/recommended" "$ESLINT_CONFIG"; then
+            PKGS="$PKGS @vue/eslint-config-typescript@^11"
+          else
+            PKGS="$PKGS @vue/eslint-config-typescript@latest"
+          fi
         fi
+        # Prettier shareable/config
         if grep -qi "@vue/eslint-config-prettier" "$ESLINT_CONFIG"; then
           PKGS="$PKGS @vue/eslint-config-prettier@latest"
         fi
         if grep -qi "eslint-config-prettier" "$ESLINT_CONFIG"; then
           PKGS="$PKGS eslint-config-prettier@^9 eslint-plugin-prettier@^5 prettier@^3"
         fi
+        # import plugin
         if grep -qi "eslint-plugin-import" "$ESLINT_CONFIG"; then
           PKGS="$PKGS eslint-plugin-import@^2"
         fi
+
         echo "Installing ESLint runtime packages (no-save): $PKGS"
         npm i --no-save --legacy-peer-deps --ignore-scripts $PKGS
+
         CONFIG_DIR="$(cd "$(dirname "$ESLINT_CONFIG")" && pwd)"
-        export NODE_PATH="$PWD/node_modules:$CONFIG_DIR/node_modules:${NODE_PATH:-}"
+        # Prioritaskan node_modules FE_APP_DIR; hindari resolusi ke root
+        export NODE_PATH="$PWD/node_modules:$CONFIG_DIR/node_modules"
+
         npx -y eslint@8 --resolve-plugins-relative-to "$PWD" -c "$ESLINT_CONFIG" -f checkstyle $REL_JS \
           | "$RD" -f=checkstyle -name="eslint(+prettier)" \
             -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
@@ -194,6 +209,7 @@ advice:frontend:
       else
         echo "Skip Stylelint: no config or no matching files."
       fi
+
 
 # (Opsional) Level-3 secrets scan, aktifkan nanti:
 # advice:secrets:
