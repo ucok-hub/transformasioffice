@@ -9,7 +9,6 @@ npm-debug.log.*
 
 #Node/NPM/PM2
 node_modules/*
-package-lock.json
 node.core
 .npm
 .npmrc
