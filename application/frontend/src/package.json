@@ -2,18 +2,31 @@
   "name": "wika",
   "version": "4.3.0",
   "private": true,
+  "type": "module",
   "scripts": {
     "build": "nuxt build",
     "dev": "nuxt dev",
     "generate": "nuxt generate",
     "preview": "nuxt preview",
     "postinstall": "nuxt prepare",
-    "type": "module"
+    "lint": "eslint -f stylish --ext .js,.cjs,.mjs,.ts,.tsx,.vue src"
   },
   "devDependencies": {
     "@types/chance": "^1.1.6",
     "@types/lodash": "^4.17.9",
-    "nuxt": "^3.13.2"
+    "nuxt": "^3.13.2",
+    "eslint": "8.57.1",
+    "eslint-plugin-vue": "^9",
+    "vue-eslint-parser": "^9",
+    "@typescript-eslint/parser": "^7",
+    "@typescript-eslint/eslint-plugin": "^7",
+    "@vue/eslint-config-typescript": "^11",
+    "@vue/eslint-config-prettier": "^10",
+    "eslint-plugin-import": "^2",
+    "eslint-config-prettier": "^9",
+    "eslint-plugin-prettier": "^5",
+    "prettier": "^3",
+    "eslint-import-resolver-typescript": "^3"
   },
   "dependencies": {
     "@fullcalendar/core": "6.1.18",
