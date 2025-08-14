@@ -173,6 +173,7 @@ advice:frontend:
         echo "Skip Stylelint: no config or no matching files."
       fi
 
+
 # (Opsional) Level-3 secrets scan, aktifkan nanti:
 # advice:secrets:
 #   stage: advice
