@@ -77,8 +77,7 @@ advice:go:
 advice:frontend:
   stage: advice
   image: node:20-alpine
-  tags:
-    - trans-office-dev
+  tags: ["trans-office-dev"]
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
   allow_failure: true
@@ -91,18 +90,24 @@ advice:frontend:
     - export RD="$CI_PROJECT_DIR/bin/reviewdog"
   script:
     - set -e
+
+    # ==== BASE SHA (stabil) ====
     - |
       BASE_SHA="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"
       if [ -z "$BASE_SHA" ]; then
         git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --depth=1 || true
         BASE_SHA="$(git merge-base FETCH_HEAD "$CI_COMMIT_SHA" || git rev-parse FETCH_HEAD || echo "${CI_MERGE_REQUEST_TARGET_BRANCH_SHA}")"
       fi
+
+    # ==== FE root ====
     - |
       if [ ! -f "$FE_APP_DIR/package.json" ]; then
-        echo "ERROR: $FE_APP_DIR/package.json not found. Commit the FE lint dev-deps first."
+        echo "ERROR: $FE_APP_DIR/package.json not found. Commit FE lint dev-deps first."
         exit 1
       fi
       echo "Frontend root detected at: $FE_APP_DIR"
+
+    # ==== Diff filter ====
     - |
       CHANGED_JS_ALL="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" \
         | grep -E "^${FE_APP_DIR}/.*\.(js|ts|vue|cjs|mjs|jsx|tsx)$" | sort -u || true)"
@@ -113,24 +118,51 @@ advice:frontend:
         exit 0
       fi
       echo "Changed FE files:"; echo "$CHANGED_JS_ALL"; echo "$CHANGED_STYLE"
-    - npm ci --prefix "$FE_APP_DIR" --ignore-scripts
+
+    # ==== Install deps (deterministic) ====
+    - |
+      if [ -f "$FE_APP_DIR/package-lock.json" ]; then
+        export npm_config_legacy_peer_deps=true
+        npm ci --prefix "$FE_APP_DIR" --ignore-scripts
+      else
+        echo "No lockfile in $FE_APP_DIR. Fallback to npm i (non-deterministic)."
+        npm i --prefix "$FE_APP_DIR" --ignore-scripts --legacy-peer-deps --no-audit
+      fi
+
+    # ==== ESLint config path (tegas) ====
+    - |
+      ESLINT_CONFIG="$FE_APP_DIR/.eslintrc.cjs"
+      if [ ! -f "$ESLINT_CONFIG" ]; then
+        echo "Skip ESLint: $ESLINT_CONFIG not found."
+        exit 0
+      fi
+
+    # ==== Jalankan ESLint (pastikan plugin import tersedia) ====
     - |
       REL_JS="$(echo "$CHANGED_JS_ALL" | sed "s#^${FE_APP_DIR}/##")"
       cd "$FE_APP_DIR"
+      # Guard: pasang paket runtime (no-save) untuk jaga-jaga
+      npm i --no-save --ignore-scripts --legacy-peer-deps \
+        eslint@8 eslint-plugin-vue@^9 vue-eslint-parser@^9 \
+        @typescript-eslint/parser@^7 @typescript-eslint/eslint-plugin@^7 typescript@^5 \
+        eslint-plugin-import@^2 eslint-import-resolver-typescript@^3 \
+        eslint-config-prettier@^9 eslint-plugin-prettier@^5 prettier@^3
       if [ -n "$REL_JS" ]; then
-        npx eslint -c .eslintrc.cjs -f checkstyle $REL_JS \
+        npx eslint -c ".eslintrc.cjs" -f checkstyle $REL_JS \
           | "$RD" -f=checkstyle -name="eslint(+prettier)" \
             -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
       else
         echo "Skip ESLint: no JS/TS/Vue files changed."
       fi
+
+    # ==== Stylelint (opsional) ====
     - |
       HAS_STYLELINT_CFG=""
       for n in stylelint.config.js stylelint.config.cjs stylelint.config.mjs .stylelintrc .stylelintrc.json .stylelintrc.cjs .stylelintrc.js; do
-        if [ -f "$n" ]; then HAS_STYLELINT_CFG="$n"; break; fi
+        if [ -f "$FE_APP_DIR/$n" ]; then HAS_STYLELINT_CFG="$FE_APP_DIR/$n"; break; fi
       done
       REL_STYLE="$(echo "$CHANGED_STYLE" | sed "s#^${FE_APP_DIR}/##")"
-      if npx -y stylelint --version >/dev/null 2>&1 && [ -n "$REL_STYLE" ] && [ -n "$HAS_STYLELINT_CFG" ]; then
+      if [ -n "$HAS_STYLELINT_CFG" ] && [ -n "$REL_STYLE" ]; then
         npx -y stylelint -f json $REL_STYLE \
           | "$RD" -f=stylelint -name="stylelint" \
             -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
