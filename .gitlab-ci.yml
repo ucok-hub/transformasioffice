@@ -24,61 +24,61 @@ variables:
 # ================================
 # ADVISORY CHECKS (MR ONLY)
 # ================================
+
 advice:go:
   stage: advice
   image: golangci/golangci-lint:latest
-  tags: ["trans-office-dev"]
-  <<: *advice_rules
+  tags:
+    - trans-office-dev
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
   allow_failure: true
   before_script:
     - apk add --no-cache curl git bash 2>/dev/null || true
     - curl -sfL https://raw.githubusercontent.com/reviewdog/reviewdog/master/install.sh | sh -s -- -b ./bin v${REVIEWDOG_VERSION}
     - export REVIEWDOG_GITLAB_API_TOKEN="$GITLAB_TOKEN"
     - export RD="$CI_PROJECT_DIR/bin/reviewdog"
-  script: |
-    # Tentukan BASE SHA yang stabil
-    BASE_SHA="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"
-    if [ -z "$BASE_SHA" ]; then
-      git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --depth=1 || true
-      BASE_SHA="$(git merge-base FETCH_HEAD "$CI_COMMIT_SHA" || git rev-parse FETCH_HEAD || echo "${CI_MERGE_REQUEST_TARGET_BRANCH_SHA}")"
-    fi
 
-    # File Go yang berubah (hanya di backend)
-    CHANGED_GO="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" | grep -E '^application/backend/.*\.go$' || true)"
-    if [ -z "$CHANGED_GO" ]; then
-      echo "No Go files changed."
-      exit 0
-    fi
-    echo "Changed Go files:"
-    echo "$CHANGED_GO"
-
-    # Cari module root (jika ada go.mod di bawah application/backend)
-    MOD_FILE="$(git ls-files 'application/backend/**/go.mod' | head -n 1 || true)"
-    if [ -n "$MOD_FILE" ]; then
-      MOD_DIR="$(dirname "$MOD_FILE")"
-    else
-      MOD_DIR="application/backend"
-    fi
-    echo "Go lint working dir: $MOD_DIR"
-    cd "$MOD_DIR"
-
-    # Map path absolut -> relatif terhadap MOD_DIR
-    REL_FILES="$(echo "$CHANGED_GO" | sed "s#^$MOD_DIR/##")"
-
-    # Lint → komentar inline (tanpa 'go mod download')
-    golangci-lint run --out-format checkstyle $REL_FILES \
-      | "$RD" -f=checkstyle -name="golangci-lint" \
-        -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
-
-    # Format diff → komentar inline
-    for f in $REL_FILES; do gofmt -d "$f"; done \
-      | "$RD" -f=diff -name="gofmt" \
-        -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
+  script:
+    - set -e
+    - |
+      BASE_SHA="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"
+      if [ -z "$BASE_SHA" ]; then
+        git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --depth=1 || true
+        BASE_SHA="$(git merge-base FETCH_HEAD "$CI_COMMIT_SHA" || git rev-parse FETCH_HEAD || echo "${CI_MERGE_REQUEST_TARGET_BRANCH_SHA}")"
+      fi
+    - |
+      CHANGED_GO="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" | grep -E '^application/backend/.*\.go$' || true)"
+      if [ -z "$CHANGED_GO" ]; then
+        echo "No Go files changed."
+        exit 0
+      fi
+      echo "Changed Go files:"
+      echo "$CHANGED_GO"
+    - |
+      MOD_FILE="$(git ls-files 'application/backend/**/go.mod' | head -n 1 || true)"
+      if [ -n "$MOD_FILE" ]; then
+        MOD_DIR="$(dirname "$MOD_FILE")"
+      else
+        MOD_DIR="application/backend"
+      fi
+      echo "Go lint working dir: $MOD_DIR"
+      cd "$MOD_DIR"
+      REL_FILES="$(echo "$CHANGED_GO" | sed "s#^$MOD_DIR/##")"
+    - |
+      golangci-lint run --out-format checkstyle $REL_FILES \
+        | "$RD" -f=checkstyle -name="golangci-lint" \
+          -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
+    - |
+      for f in $REL_FILES; do gofmt -d "$f"; done \
+        | "$RD" -f=diff -name="gofmt" \
+          -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
 
 advice:frontend:
   stage: advice
   image: node:20-alpine
-  tags: ["trans-office-dev"]
+  tags:
+    - trans-office-dev
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
   allow_failure: true
@@ -87,124 +87,112 @@ advice:frontend:
     - curl -sfL https://raw.githubusercontent.com/reviewdog/reviewdog/master/install.sh | sh -s -- -b ./bin v${REVIEWDOG_VERSION}
     - export REVIEWDOG_GITLAB_API_TOKEN="$GITLAB_TOKEN"
     - export RD="$CI_PROJECT_DIR/bin/reviewdog"
-  script: |
-    set -euo pipefail
-
-    # --- BASE SHA untuk diff MR ---
-    BASE_SHA="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"
-    if [ -z "$BASE_SHA" ]; then
-      git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --depth=1 || true
-      BASE_SHA="$(git merge-base FETCH_HEAD "$CI_COMMIT_SHA" || git rev-parse FETCH_HEAD || echo "${CI_MERGE_REQUEST_TARGET_BRANCH_SHA}")"
-    fi
-
-    # --- FE app dir: utamakan application/frontend, else cari di subfolder ---
-    if [ -f application/frontend/package.json ]; then
-      FE_APP_DIR="application/frontend"
-    else
-      FE_PKG="$(git ls-files 'application/frontend/**/package.json' | head -n 1 || true)"
-      if [ -z "$FE_PKG" ]; then
-        echo "Skip FE advice: no package.json under application/frontend/**"
+  script:
+    - set -e
+    - |
+      BASE_SHA="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"
+      if [ -z "$BASE_SHA" ]; then
+        git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --depth=1 || true
+        BASE_SHA="$(git merge-base FETCH_HEAD "$CI_COMMIT_SHA" || git rev-parse FETCH_HEAD || echo "${CI_MERGE_REQUEST_TARGET_BRANCH_SHA}")"
+      fi
+    - |
+      if [ -f application/frontend/package.json ]; then
+        FE_APP_DIR="application/frontend"
+      else
+        FE_PKG="$(git ls-files 'application/frontend/**/package.json' | head -n 1 || true)"
+        if [ -z "$FE_PKG" ]; then
+          echo "Skip FE advice: no package.json under application/frontend/**"
+          exit 0
+        fi
+        FE_APP_DIR="$(dirname "$FE_PKG")"
+      fi
+      echo "Frontend root detected at: $FE_APP_DIR"
+    - |
+      CHANGED_JS_ALL="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" | grep -E "^${FE_APP_DIR}/.*\.(js|ts|vue|cjs|mjs|jsx|tsx)$" | sort -u || true)"
+      CHANGED_STYLE="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" | grep -E "^${FE_APP_DIR}/.*\.(css|scss|vue)$" | sort -u || true)"
+      if [ -z "$CHANGED_JS_ALL" ] && [ -z "$CHANGED_STYLE" ]; then
+        echo "No frontend files changed inside $FE_APP_DIR."
         exit 0
       fi
-      FE_APP_DIR="$(dirname "$FE_PKG")"
-    fi
-    echo "Frontend root detected at: $FE_APP_DIR"
-
-    # --- File yang berubah hanya di dalam FE_APP_DIR ---
-    CHANGED_JS_ALL="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" | grep -E "^${FE_APP_DIR}/.*\.(js|ts|vue|cjs|mjs|jsx|tsx)$" | sort -u || true)"
-    CHANGED_STYLE="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" | grep -E "^${FE_APP_DIR}/.*\.(css|scss|vue)$"           | sort -u || true)"
-    if [ -z "$CHANGED_JS_ALL" ] && [ -z "$CHANGED_STYLE" ]; then
-      echo "No frontend files changed inside $FE_APP_DIR."
-      exit 0
-    fi
-    echo "Changed FE files:"; echo "$CHANGED_JS_ALL"; echo "$CHANGED_STYLE"
-
-    cd "$FE_APP_DIR"
-
-    # --- Install deps 'longgar' supaya lint jalan ---
-    set +e
-    corepack enable >/dev/null 2>&1 || true
-    if [ -f pnpm-lock.yaml ]; then
-      npm i -g pnpm@9 >/dev/null 2>&1 || true
-      pnpm i --frozen-lockfile || pnpm i
-    elif [ -f yarn.lock ]; then
-      yarn --version >/dev/null 2>&1 || corepack prepare yarn@stable --activate
-      yarn install --ignore-scripts --frozen-lockfile || yarn install --ignore-scripts
-    elif [ -f package-lock.json ]; then
-      npm ci --ignore-scripts --legacy-peer-deps || npm i --ignore-scripts --legacy-peer-deps
-    else
-      npm i --ignore-scripts --legacy-peer-deps
-    fi
-    set -e
-
-    # --- Cari config ESLint (flat/legacy) di FE_APP_DIR lalu parent ---
-    ESLINT_CONFIG=""
-    for base in "." ".."; do
-      for name in eslint.config.js eslint.config.mjs eslint.config.cjs .eslintrc.cjs .eslintrc.js .eslintrc.json; do
-        if [ -f "$base/$name" ]; then ESLINT_CONFIG="$base/$name"; break; fi
+      echo "Changed FE files:"
+      echo "$CHANGED_JS_ALL"
+      echo "$CHANGED_STYLE"
+    - cd "$FE_APP_DIR"
+    - |
+      set +e
+      corepack enable >/dev/null 2>&1 || true
+      if [ -f pnpm-lock.yaml ]; then
+        npm i -g pnpm@9 >/dev/null 2>&1 || true
+        pnpm i --frozen-lockfile || pnpm i
+      elif [ -f yarn.lock ]; then
+        yarn --version >/dev/null 2>&1 || corepack prepare yarn@stable --activate
+        yarn install --ignore-scripts --frozen-lockfile || yarn install --ignore-scripts
+      elif [ -f package-lock.json ]; then
+        npm ci --ignore-scripts --legacy-peer-deps || npm i --ignore-scripts --legacy-peer-deps
+      else
+        npm i --ignore-scripts --legacy-peer-deps
+      fi
+      set -e
+    - |
+      ESLINT_CONFIG=""
+      for base in "." ".."; do
+        for name in eslint.config.js eslint.config.mjs eslint.config.cjs .eslintrc.cjs .eslintrc.js .eslintrc.json; do
+          if [ -f "$base/$name" ]; then ESLINT_CONFIG="$base/$name"; break; fi
+        done
+        [ -n "$ESLINT_CONFIG" ] && break
       done
-      [ -n "$ESLINT_CONFIG" ] && break
-    done
-
-    # Relatifkan path
-    REL_JS="$(echo "$CHANGED_JS_ALL" | sed "s#^${FE_APP_DIR}/##")"
-    REL_STYLE="$(echo "$CHANGED_STYLE" | sed "s#^${FE_APP_DIR}/##")"
-
-    # --- AUTO-INSTALL plugin ESLint yang dibutuhkan (tanpa menyentuh package.json) ---
-    if [ -n "$REL_JS" ] && [ -n "$ESLINT_CONFIG" ]; then
-      PKGS="eslint@8"
-      # Vue (.vue atau config referensi plugin/extends vue)
-      if echo "$REL_JS" | grep -E '\.vue($|[^a-z])' >/dev/null 2>&1 \
-         || grep -qiE "eslint-plugin-vue|plugin:vue/" "$ESLINT_CONFIG"; then
-        PKGS="$PKGS eslint-plugin-vue@^9 vue-eslint-parser@^9"
+    - |
+      REL_JS="$(echo "$CHANGED_JS_ALL" | sed "s#^${FE_APP_DIR}/##")"
+      REL_STYLE="$(echo "$CHANGED_STYLE" | sed "s#^${FE_APP_DIR}/##")"
+    - |
+      if [ -n "$REL_JS" ] && [ -n "$ESLINT_CONFIG" ]; then
+        export npm_config_legacy_peer_deps=true
+        export npm_config_ignore_scripts=true
+        PKGS="eslint@8"
+        if echo "$REL_JS" | grep -E '\.vue($|[^a-z])' >/dev/null 2>&1 || grep -qiE "eslint-plugin-vue|plugin:vue/" "$ESLINT_CONFIG"; then
+          PKGS="$PKGS eslint-plugin-vue@^9 vue-eslint-parser@^9"
+        fi
+        if echo "$REL_JS" | grep -E '\.tsx?$' >/dev/null 2>&1 || grep -qi "@typescript-eslint" "$ESLINT_CONFIG"; then
+          PKGS="$PKGS @typescript-eslint/parser@^7 @typescript-eslint/eslint-plugin@^7 typescript@^5"
+        fi
+        if grep -qi "@vue/eslint-config-typescript" "$ESLINT_CONFIG"; then
+          PKGS="$PKGS @vue/eslint-config-typescript@latest"
+        fi
+        if grep -qi "@vue/eslint-config-prettier" "$ESLINT_CONFIG"; then
+          PKGS="$PKGS @vue/eslint-config-prettier@latest"
+        fi
+        if grep -qi "eslint-config-prettier" "$ESLINT_CONFIG"; then
+          PKGS="$PKGS eslint-config-prettier@^9 eslint-plugin-prettier@^5 prettier@^3"
+        fi
+        if grep -qi "eslint-plugin-import" "$ESLINT_CONFIG"; then
+          PKGS="$PKGS eslint-plugin-import@^2"
+        fi
+        echo "Installing ESLint runtime packages (no-save): $PKGS"
+        npm i --no-save --legacy-peer-deps --ignore-scripts $PKGS
+        CONFIG_DIR="$(cd "$(dirname "$ESLINT_CONFIG")" && pwd)"
+        export NODE_PATH="$PWD/node_modules:$CONFIG_DIR/node_modules:${NODE_PATH:-}"
+        npx -y eslint@8 --resolve-plugins-relative-to "$PWD" -c "$ESLINT_CONFIG" -f checkstyle $REL_JS \
+          | "$RD" -f=checkstyle -name="eslint(+prettier)" \
+            -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
+      else
+        echo "Skip ESLint: no config found near $FE_APP_DIR"
       fi
-      # TypeScript
-      if echo "$REL_JS" | grep -E '\.tsx?$' >/dev/null 2>&1 \
-         || grep -qi "@typescript-eslint" "$ESLINT_CONFIG"; then
-        PKGS="$PKGS @typescript-eslint/parser@^7 @typescript-eslint/eslint-plugin@^7"
-      fi
-      # import plugin
-      if grep -qi "eslint-plugin-import" "$ESLINT_CONFIG"; then
-        PKGS="$PKGS eslint-plugin-import@^2"
-      fi
-      # prettier integration
-      if grep -qiE "eslint-plugin-prettier|eslint-config-prettier|prettier" "$ESLINT_CONFIG"; then
-        PKGS="$PKGS eslint-plugin-prettier@^5 eslint-config-prettier@^9 prettier@^3"
-      fi
-
-      echo "Installing ESLint runtime packages (no-save): $PKGS"
-      npm i --no-save --legacy-peer-deps --ignore-scripts $PKGS
-
-
-      echo "Verify plugin resolution (optional):"
-      if echo "$PKGS" | grep -q "eslint-plugin-vue"; then
-        node -e "try{require.resolve('eslint-plugin-vue');console.log('eslint-plugin-vue OK')}catch(e){console.error('eslint-plugin-vue MISSING');process.exit(0)}"
-      fi
-
-      # Jalankan ESLint (legacy/flat kompatibel) + output checkstyle → reviewdog
-      npx -y eslint@8 --resolve-plugins-relative-to "$PWD" -c "$ESLINT_CONFIG" -f checkstyle $REL_JS \
-        | "$RD" -f=checkstyle -name="eslint(+prettier)" \
-          -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
-    else
-      echo "Skip ESLint: no config found near $FE_APP_DIR"
-    fi
-
-    # --- Stylelint: hanya jika ada config di FE_APP_DIR/parent ---
-    HAS_STYLELINT_CFG=""
-    for base in "." ".."; do
-      for n in stylelint.config.js stylelint.config.cjs stylelint.config.mjs .stylelintrc .stylelintrc.json .stylelintrc.cjs .stylelintrc.js; do
-        if [ -f "$base/$n" ]; then HAS_STYLELINT_CFG="$base/$n"; break; fi
+    - |
+      HAS_STYLELINT_CFG=""
+      for base in "." ".."; do
+        for n in stylelint.config.js stylelint.config.cjs stylelint.config.mjs .stylelintrc .stylelintrc.json .stylelintrc.cjs .stylelintrc.js; do
+          if [ -f "$base/$n" ]; then HAS_STYLELINT_CFG="$base/$n"; break; fi
+        done
+        [ -n "$HAS_STYLELINT_CFG" ] && break
       done
-      [ -n "$HAS_STYLELINT_CFG" ] && break
-    done
-
-    if npx -y stylelint --version >/dev/null 2>&1 && [ -n "$REL_STYLE" ] && [ -n "$HAS_STYLELINT_CFG" ]; then
-      npx -y stylelint -f json $REL_STYLE \
-        | "$RD" -f=stylelint -name="stylelint" \
-          -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
-    else
-      echo "Skip Stylelint: no config or no matching files."
-    fi
+    - |
+      if npx -y stylelint --version >/dev/null 2>&1 && [ -n "$REL_STYLE" ] && [ -n "$HAS_STYLELINT_CFG" ]; then
+        npx -y stylelint -f json $REL_STYLE \
+          | "$RD" -f=stylelint -name="stylelint" \
+            -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
+      else
+        echo "Skip Stylelint: no config or no matching files."
+      fi
 
 # (Opsional) Level-3 secrets scan, aktifkan nanti:
 # advice:secrets:
