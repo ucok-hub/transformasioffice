@@ -87,6 +87,7 @@ advice:frontend:
     - curl -sfL https://raw.githubusercontent.com/reviewdog/reviewdog/master/install.sh | sh -s -- -b ./bin v${REVIEWDOG_VERSION}
     - export REVIEWDOG_GITLAB_API_TOKEN="$GITLAB_TOKEN"
     - export RD="$CI_PROJECT_DIR/bin/reviewdog"
+    - npm install --save-dev @vue/eslint-config-typescript
   script:
     - set -e
     - |
