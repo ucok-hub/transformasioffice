@@ -1,7 +1,9 @@
-# ====== Pipelines WIKA (FULL) + Advisory Checks (MR-only, non-blocking) ======
+# ====== Pipelines WIKA (FULL) + Advisory Checks (MR-only, non-blocking) + SonarQube ======
 
 stages:
   - advice
+  - build-sonar
+  - sonarqube-vulnerability-report
   - build-db
   - deploy-db
   - build-be
@@ -20,6 +22,8 @@ variables:
   GIT_DEPTH: "0"
   # Versi reviewdog (komentar otomatis ke MR)
   REVIEWDOG_VERSION: "0.20.3"
+  # Cache analisis Sonar
+  SONAR_USER_HOME: "${CI_PROJECT_DIR}/.sonar"
 
 # ================================
 # ADVISORY CHECKS (MR ONLY)
@@ -135,7 +139,9 @@ advice:frontend:
     # ==== ESLint config path (tegas) ====
     - |
       ESLINT_CONFIG="$FE_APP_DIR/.eslintrc.cjs"
-      if [ ! -f "$ESLINT_CONFIG" ]; then
+      if [ -f "$ESLINT_CONFIG" ]; then
+        echo "ESLint config found: $ESLINT_CONFIG"
+      else
         echo "Skip ESLint: $ESLINT_CONFIG not found."
         exit 0
       fi
@@ -173,7 +179,6 @@ advice:frontend:
         echo "Skip Stylelint: no config or no matching files."
       fi
 
-
 # (Opsional) Level-3 secrets scan, aktifkan nanti:
 # advice:secrets:
 #   stage: advice
@@ -189,7 +194,54 @@ advice:frontend:
 #     expire_in: 7 days
 
 # ================================
-# EXISTING DEV/PROD PIPELINE (UNCHANGED)
+# SONARQUBE (MR + branch utama)
+# ================================
+
+build-sonar:
+  stage: build-sonar
+  image:
+    name: sonarsource/sonar-scanner-cli:11
+    entrypoint: [""]
+  tags:
+    - trans-office-dev
+  cache:
+    policy: pull-push
+    key: "sonar-cache-$CI_COMMIT_REF_SLUG"
+    paths:
+      - "${SONAR_USER_HOME}/cache"
+      - sonar-scanner/
+  script:
+    - sonar-scanner -Dsonar.host.url="${SONAR_HOST_URL}"
+  allow_failure: true
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == "master"'
+    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_COMMIT_BRANCH == "develop"'
+
+sonarqube-vulnerability-report:
+  stage: sonarqube-vulnerability-report
+  tags:
+    - trans-office-dev
+  script:
+    - >
+      curl -sS -f -u "${SONAR_TOKEN}:" 
+      "${SONAR_HOST_URL}/api/issues/gitlab_sast_export?projectKey=sedotanbekas_transformasioffice_89594f01-e036-4224-8d84-88430def2005&branch=${CI_COMMIT_BRANCH}&pullRequest=${CI_MERGE_REQUEST_IID}"
+      -o gl-sast-sonar-report.json
+  allow_failure: true
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == "master"'
+    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_COMMIT_BRANCH == "develop"'
+  artifacts:
+    expire_in: 1 day
+    reports:
+      sast: gl-sast-sonar-report.json
+  needs: ["build-sonar"]
+
+# ================================
+# EXISTING DEV/PROD PIPELINE
 # ================================
 
 dev_db_build:

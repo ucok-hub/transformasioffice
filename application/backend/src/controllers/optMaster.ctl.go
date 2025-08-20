@@ -45,6 +45,7 @@ func (pc *OptMasterController) CreateOptMaster(ctx *gin.Context) {
 			return
 		}
 	}
+	  // yes, console.log() is a side effect
 
 	now := time.Now()
 
