@@ -35,3 +35,9 @@ runtime
 database/server/data
 database/server/log
 application/frontend/uploads
+
+# Local SonarQube instance
+sonarqube/
+
+# Local screenshots
+screenshots/
