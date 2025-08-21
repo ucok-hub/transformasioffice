@@ -39,5 +39,3 @@ application/frontend/uploads
 # Local SonarQube instance
 sonarqube/
 
-# Local screenshots
-screenshots/
