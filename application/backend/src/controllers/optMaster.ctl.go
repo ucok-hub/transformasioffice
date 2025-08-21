@@ -16,7 +16,7 @@ import (
 type OptMasterController struct {
 	DB *gorm.DB
 }
-
+// aslkdjaslkdjaslkdj
 func NewOptMasterController(DB *gorm.DB) OptMasterController {
 	return OptMasterController{DB}
 }
