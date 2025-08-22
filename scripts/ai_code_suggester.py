@@ -1,4 +1,3 @@
-
 import os
 import requests
 import xml.etree.ElementTree as ET
@@ -36,15 +35,17 @@ def get_openai_suggestion(code_snippet, message):
     """
     
     data = {
-        "model": "text-davinci-003",
-        "prompt": prompt,
-        "max_tokens": 200
+        "model": "gpt-3.5-turbo",
+        "messages": [
+            {"role": "system", "content": "You are a helpful assistant that provides code suggestions."}, 
+            {"role": "user", "content": prompt}
+        ]
     }
     
-    response = requests.post("https://api.openai.com/v1/completions", headers=headers, json=data)
+    response = requests.post("https://api.openai.com/v1/chat/completions", headers=headers, json=data)
     response.raise_for_status()
     
-    return response.json()["choices"][0]["text"].strip()
+    return response.json()["choices"][0]["message"]["content"].strip()
 
 def post_gitlab_comment(project_id, merge_request_iid, filename, line, suggestion):
     """Posts a comment to a GitLab merge request."""
@@ -62,7 +63,7 @@ def post_gitlab_comment(project_id, merge_request_iid, filename, line, suggestio
     }
     
     data = {
-        "body": f"**AI Code Suggestion:**\n\n```suggestion\n{suggestion}\n```",
+        "body": f"**AI Code Suggestion:**\n\n````suggestion\n{suggestion}\n````",
         "position": position
     }
     

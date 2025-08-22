@@ -75,13 +75,13 @@ advice:go:
         | tee golangci-lint-report.checkstyle \
         | "$RD" -f=checkstyle -name="golangci-lint" \
           -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
-    artifacts:
-      paths:
-        - "application/backend/golangci-lint-report.checkstyle"
     - |
       for f in $REL_FILES; do gofmt -d "$f"; done \
         | "$RD" -f=diff -name="gofmt" \
           -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
+  artifacts:
+    paths:
+      - "application/backend/golangci-lint-report.checkstyle"
 
 advice:frontend:
   stage: advice
@@ -169,9 +169,6 @@ advice:frontend:
       else
         echo "Skip ESLint: no JS/TS/Vue files changed."
       fi
-    artifacts:
-      paths:
-        - "application/frontend/eslint-report.checkstyle"
 
     # ==== Stylelint (opsional) ====
     - |
@@ -187,6 +184,9 @@ advice:frontend:
       else
         echo "Skip Stylelint: no config or no matching files."
       fi
+  artifacts:
+    paths:
+      - "application/frontend/eslint-report.checkstyle"
 
 ai_code_suggester:
   stage: ai_suggestions
