@@ -2,6 +2,7 @@
 
 stages:
   - advice
+  - ai_suggestions
   - build-sonar
   - sonarqube-vulnerability-report
   - build-db
@@ -71,8 +72,12 @@ advice:go:
       REL_FILES="$(echo "$CHANGED_GO" | sed "s#^$MOD_DIR/##")"
     - |
       golangci-lint run --out-format checkstyle $REL_FILES \
+        | tee golangci-lint-report.checkstyle \
         | "$RD" -f=checkstyle -name="golangci-lint" \
           -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
+    artifacts:
+      paths:
+        - "application/backend/golangci-lint-report.checkstyle"
     - |
       for f in $REL_FILES; do gofmt -d "$f"; done \
         | "$RD" -f=diff -name="gofmt" \
@@ -115,11 +120,11 @@ advice:frontend:
     # ==== Diff filter (exclude .eslintrc.*) ====
     - |
       CHANGED_JS_ALL="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" \
-        | grep -E "^${FE_APP_DIR}/.*\.(js|ts|vue|cjs|mjs|jsx|tsx)$" \
-        | grep -Ev "/\.eslintrc\.(cjs|js|json)$" \
+        | grep -E \"^${FE_APP_DIR}/.*\\.(js|ts|vue|cjs|mjs|jsx|tsx)$\" \
+        | grep -Ev \"/\.eslintrc\\.(cjs|js|json)$\" \
         | sort -u || true)"
       CHANGED_STYLE="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" \
-        | grep -E "^${FE_APP_DIR}/.*\.(css|scss|vue)$" \
+        | grep -E \"^${FE_APP_DIR}/.*\\.(css|scss|vue)$\" \
         | sort -u || true)"
       if [ -z "$CHANGED_JS_ALL" ] && [ -z "$CHANGED_STYLE" ]; then
         echo "No frontend files changed inside ${FE_APP_DIR}."
@@ -148,7 +153,7 @@ advice:frontend:
 
     # ==== Run ESLint (guard: pastikan plugin tersedia) ====
     - |
-      REL_JS="$(echo "$CHANGED_JS_ALL" | sed "s#^${FE_APP_DIR}/##")"
+      REL_JS="$(echo "$CHANGED_JS_ALL" | sed \"s#^${FE_APP_DIR}/##\")"
       cd "$FE_APP_DIR"
       npm i --no-save --ignore-scripts --legacy-peer-deps \
         eslint@^8 eslint-plugin-vue@^9 vue-eslint-parser@^9 \
@@ -158,11 +163,15 @@ advice:frontend:
         prettier@^3 eslint-config-prettier@^9 || true
       if [ -n "$REL_JS" ]; then
         npx eslint -c ".eslintrc.cjs" -f checkstyle $REL_JS \
+          | tee eslint-report.checkstyle \
           | "$RD" -f=checkstyle -name="eslint" \
             -reporter=gitlab-mr-comment -filter-mode=diff_context -fail-on-error=false || true
       else
         echo "Skip ESLint: no JS/TS/Vue files changed."
       fi
+    artifacts:
+      paths:
+        - "application/frontend/eslint-report.checkstyle"
 
     # ==== Stylelint (opsional) ====
     - |
@@ -170,7 +179,7 @@ advice:frontend:
       for n in stylelint.config.js stylelint.config.cjs stylelint.config.mjs .stylelintrc .stylelintrc.json .stylelintrc.cjs .stylelintrc.js; do
         if [ -f "$FE_APP_DIR/$n" ]; then HAS_STYLELINT_CFG="$FE_APP_DIR/$n"; break; fi
       done
-      REL_STYLE="$(echo "$CHANGED_STYLE" | sed "s#^${FE_APP_DIR}/##")"
+      REL_STYLE="$(echo "$CHANGED_STYLE" | sed \"s#^${FE_APP_DIR}/##\")"
       if [ -n "$HAS_STYLELINT_CFG" ] && [ -n "$REL_STYLE" ]; then
         npx -y stylelint -f json $REL_STYLE \
           | "$RD" -f=stylelint -name="stylelint" \
@@ -178,6 +187,20 @@ advice:frontend:
       else
         echo "Skip Stylelint: no config or no matching files."
       fi
+
+ai_code_suggester:
+  stage: ai_suggestions
+  image: python:3.9-slim
+  tags:
+    - trans-office-dev
+  script:
+    - pip install requests
+    - python scripts/ai_code_suggester.py
+  dependencies:
+    - advice:go
+    - advice:frontend
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
 
 # (Opsional) Level-3 secrets scan, aktifkan nanti:
 # advice:secrets:
@@ -373,186 +396,4 @@ dev_fe_deploy:
   before_script:
     - mkdir -p /home/container/wika-to-app
     - rsync -xrvzP --delete --filter=":- .gitignore" --filter=":- dockerignore" --exclude=".git" --exclude="database" --exclude="application/backend" . /home/container/wika-to-app
-    - cd /home/container/wika-to-app
-    - cp --update=none ./database.env.sample ./database.env
-    - cp --update=none ./backend.env.sample ./backend.env
-    - cp -f ./frontend.env.sample ./frontend.env
-    - cp -f ./frontend.env.sample ./.env
-  script:
-    - cd /home/container/wika-to-app
-    - docker compose config -o ./docker-compose-override.yml
-    - docker compose -f ./docker-compose-override.yml up --no-deps -d frontend
-  after_script:
-    - sleep 30
-    - docker ps
-  rules:
-    - if: "$CI_COMMIT_BRANCH == $BRANCH_DEV && $CI_COMMIT_MESSAGE =~ /#frontend/"
-  tags:
-    - trans-office-dev
-  needs: ["dev_fe_build"]
-
-dev_prune_image:
-  stage: prune-image
-  script:
-    - docker image prune -a -f
-  rules:
-    - if: "$CI_COMMIT_BRANCH == $BRANCH_DEV && ($CI_COMMIT_MESSAGE =~ /#db/ || $CI_COMMIT_MESSAGE =~ /#backend/ || $CI_COMMIT_MESSAGE =~ /#frontend/)"
-  tags:
-    - trans-office-dev
-
-# ================================
-# PROD
-# ================================
-
-prod_db_build:
-  stage: build-db
-  image: docker
-  services:
-    - docker:dind
-  before_script:
-    - mkdir -p /home/container/wika-to-app
-    - rsync -xrvzP --delete --filter=":- .gitignore" --filter=":- dockerignore" --exclude=".git" --exclude="application" . /home/container/wika-to-app
-    - cd /home/container/wika-to-app
-    - cp -f ./database.env.prod ./database.env
-    - cp --update=none ./backend.env.prod ./backend.env
-    - cp --update=none ./frontend.env.sample ./frontend.env
-  script:
-    - cd /home/container/wika-to-app
-    - docker compose config -o ./docker-compose-override.yml
-    - docker compose -f ./docker-compose-override.yml build --pull db
-  rules:
-    - if: "$CI_COMMIT_BRANCH == $BRANCH_PROD && $CI_COMMIT_MESSAGE =~ /#db/"
-  tags:
-    - trans-office-prod
-
-prod_db_deploy:
-  stage: deploy-db
-  image: docker
-  services:
-    - docker:dind
-  before_script:
-    - mkdir -p /home/container/wika-to-app
-    - rsync -xrvzP --delete --filter=":- .gitignore" --filter=":- dockerignore" --exclude=".git" --exclude="application" . /home/container/wika-to-app
-    - cd /home/container/wika-to-app
-    - cp -f ./database.env.prod ./database.env
-    - cp --update=none ./backend.env.prod ./backend.env
-    - cp --update=none ./frontend.env.sample ./frontend.env
-  script:
-    - cd /home/container/wika-to-app
-    - docker compose config -o ./docker-compose-override.yml
-    - docker compose -f ./docker-compose-override.yml up --no-deps -d db
-  after_script:
-    - sleep 15
-    - docker ps
-  rules:
-    - if: "$CI_COMMIT_BRANCH == $BRANCH_PROD && $CI_COMMIT_MESSAGE =~ /#db/"
-  tags:
-    - trans-office-prod
-  needs: ["prod_db_build"]
-
-prod_be_build:
-  stage: build-be
-  image: docker
-  services:
-    - docker:dind
-  before_script:
-    - mkdir -p /home/container/wika-to-app
-    - rsync -xrvzP --delete --filter=":- .gitignore" --filter=":- dockerignore" --exclude=".git" --exclude="database" --exclude="application/frontend" . /home/container/wika-to-app
-    - cd /home/container/wika-to-app
-    - cp --update=none ./database.env.prod ./database.env
-    - cp -f ./backend.env.prod ./backend.env
-    - cp --update=none ./frontend.env.sample ./frontend.env
-  script:
-    - cd /home/container/wika-to-app
-    - docker compose config -o ./docker-compose-override.yml
-    - docker compose -f ./docker-compose-override.yml build --pull backend
-  rules:
-    - if: "$CI_COMMIT_BRANCH == $BRANCH_PROD && $CI_COMMIT_MESSAGE =~ /#backend/"
-  tags:
-    - trans-office-prod
-
-prod_be_deploy:
-  stage: deploy-be
-  image: docker
-  services:
-    - docker:dind
-  before_script:
-    - mkdir -p /home/container/wika-to-app
-    - rsync -xrvzP --delete --filter=":- .gitignore" --filter=":- dockerignore" --exclude=".git" --exclude="database" --exclude="application/frontend" . /home/container/wika-to-app
-    - cd /home/container/wika-to-app
-    - cp --update=none ./database.env.prod ./database.env
-    - cp -f ./backend.env.prod ./backend.env
-    - cp --update=none ./frontend.env.sample ./frontend.env
-  script:
-    - cd /home/container/wika-to-app
-    - docker compose config -o ./docker-compose-override.yml
-    - docker compose -f ./docker-compose-override.yml up --no-deps -d backend
-  after_script:
-    - sleep 30
-    - docker ps
-    - cd /home/container/wika-to-app
-    - docker compose config -o ./docker-compose-override.yml
-    # - docker compose -f ./docker-compose-override.yml exec backend go run /usr/src/wika-to-backend/migrate/migrate.go
-  rules:
-    - if: "$CI_COMMIT_BRANCH == $BRANCH_PROD && $CI_COMMIT_MESSAGE =~ /#backend/"
-  tags:
-    - trans-office-prod
-  needs: ["prod_be_build"]
-
-prod_fe_build:
-  stage: build-fe
-  image: docker
-  services:
-    - docker:dind
-  before_script:
-    - rm -rf $CI_PROJECT_DIR/.cache
-    - mkdir -p /home/container/wika-to-app
-    - rsync -xrvzP --delete --filter=":- .gitignore" --filter=":- dockerignore" --exclude=".git" --exclude="database" --exclude="application/backend" . /home/container/wika-to-app
-    - cd /home/container/wika-to-app
-    - cp --update=none ./database.env.prod ./database.env
-    - cp --update=none ./backend.env.prod ./backend.env
-    - cp -f ./frontend.env.sample ./frontend.env
-    - cp -f ./frontend.env.sample ./.env
-  script:
-    - cd /home/container/wika-to-app
-    - docker compose config -o ./docker-compose-override.yml
-    - docker compose -f ./docker-compose-override.yml build --no-cache --build-arg SSO_URL="$SSOWZONE" --build-arg ENDPOINT_BACKEND="$ENDPOINT_BACKEND" --build-arg SC_KEYZ="$SC_KEY_PROD" --pull frontend
-  rules:
-    - if: "$CI_COMMIT_BRANCH == $BRANCH_PROD && $CI_COMMIT_MESSAGE =~ /#frontend/"
-  tags:
-    - trans-office-prod
-
-prod_fe_deploy:
-  stage: deploy-fe
-  image: docker
-  services:
-    - docker:dind
-  before_script:
-    - mkdir -p /home/container/wika-to-app
-    - rsync -xrvzP --delete --filter=":- .gitignore" --filter=":- dockerignore" --exclude=".git" --exclude="database" --exclude="application/backend" . /home/container/wika-to-app
-    - cd /home/container/wika-to-app
-    - cp --update=none ./database.env.prod ./database.env
-    - cp --update=none ./backend.env.prod ./backend.env
-    - cp -f ./frontend.env.sample ./frontend.env
-    - cp -f ./frontend.env.sample ./.env
-  script:
-    - cd /home/container/wika-to-app
-    - docker compose config -o ./docker-compose-override.yml
-    - docker compose -f ./docker-compose-override.yml up --no-deps -d frontend
-  after_script:
-    - sleep 30
-    - docker ps
-  rules:
-    - if: "$CI_COMMIT_BRANCH == $BRANCH_PROD && $CI_COMMIT_MESSAGE =~ /#frontend/"
-  tags:
-    - trans-office-prod
-  needs: ["prod_fe_build"]
-
-prod_prune_image:
-  stage: prune-image
-  script:
-    - docker image prune -a -f
-  rules:
-    - if: "$CI_COMMIT_BRANCH == $BRANCH_PROD && ($CI_COMMIT_MESSAGE =~ /#db/ || $CI_COMMIT_MESSAGE =~ /#backend/ || $CI_COMMIT_MESSAGE =~ /#frontend/)"
-  tags:
-    - trans-office-prod
+    - cd /home/container/wika-to-.yml
