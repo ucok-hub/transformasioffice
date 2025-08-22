@@ -25,7 +25,7 @@ variables:
   # Cache analisis Sonar
   SONAR_USER_HOME: "${CI_PROJECT_DIR}/.sonar"
 
-# ================================ 
+# ================================
 # ADVISORY CHECKS (MR ONLY)
 # ================================
 
@@ -39,6 +39,7 @@ advice:go:
   allow_failure: true
   before_script:
     - apk add --no-cache curl git bash 2>/dev/null || true
+    - golangci-lint --version
     - curl -sfL https://raw.githubusercontent.com/reviewdog/reviewdog/master/install.sh | sh -s -- -b ./bin v${REVIEWDOG_VERSION}
     - export REVIEWDOG_GITLAB_API_TOKEN="$GITLAB_TOKEN"
     - export RD="$CI_PROJECT_DIR/bin/reviewdog"
@@ -61,13 +62,13 @@ advice:go:
       echo "$CHANGED_GO"
     - |
       cd application/backend/src
-      golangci-lint run --out-format checkstyle ./... > golangci-lint-report.checkstyle || true
+      golangci-lint run --out-format=checkstyle ./... > golangci-lint-report.checkstyle || true
     - |
-      cat application/backend/src/golangci-lint-report.checkstyle | "$RD" -f=checkstyle -name="golangci-lint" 
+      cat golangci-lint-report.checkstyle | "$RD" -f=checkstyle -name="golangci-lint" \
           -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
     - |
-      for f in $(echo "$CHANGED_GO" | sed 's#^application/backend/##'); do gofmt -d "$f"; done \
-        | "$RD" -f=diff -name="gofmt" 
+      for f in $(echo "$CHANGED_GO" | sed 's#^application/backend/src/##'); do gofmt -d "$f"; done \
+        | "$RD" -f=diff -name="gofmt" \
           -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
   artifacts:
     paths:
@@ -148,7 +149,7 @@ advice:frontend:
         prettier@^3 eslint-config-prettier@^9 || true
       if [ -n "$REL_JS" ]; then
         npx eslint -c ".eslintrc.cjs" -f checkstyle $REL_JS > eslint-report.checkstyle || true
-        cat eslint-report.checkstyle | "$RD" -f=checkstyle -name="eslint" 
+        cat eslint-report.checkstyle | "$RD" -f=checkstyle -name="eslint" \
             -reporter=gitlab-mr-comment -filter-mode=diff_context -fail-on-error=false || true
       else
         echo "Skip ESLint: no JS/TS/Vue files changed."
@@ -162,8 +163,8 @@ advice:frontend:
       done
       REL_STYLE="$(echo "$CHANGED_STYLE" | sed 's#^application/frontend/##')"
       if [ -n "$HAS_STYLELINT_CFG" ] && [ -n "$REL_STYLE" ]; then
-        npx -y stylelint -f json $REL_STYLE 
-          | "$RD" -f=stylelint -name="stylelint" 
+        npx -y stylelint -f json $REL_STYLE \
+          | "$RD" -f=stylelint -name="stylelint" \
             -reporter=gitlab-mr-comment -filter-mode=diff_context -fail-on-error=false || true
       else
         echo "Skip Stylelint: no config or no matching files."
@@ -202,7 +203,7 @@ ai_code_suggester:
 #     paths: [ "gitleaks*.json", "goleaks*.sarif" ]
 #     expire_in: 7 days
 
-# ================================ 
+# ================================
 # SONARQUBE (MR + branch utama)
 # ================================
 
@@ -249,7 +250,7 @@ sonarqube-vulnerability-report:
       sast: gl-sast-sonar-report.json
   needs: ["build-sonar"]
 
-# ================================ 
+# ================================
 # EXISTING DEV/PROD PIPELINE
 # ================================
 
@@ -409,7 +410,7 @@ prod_prune_image:
   tags:
     - trans-office-dev
 
-# ================================ 
+# ================================
 # PROD
 # ================================
 
