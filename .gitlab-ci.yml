@@ -25,7 +25,7 @@ variables:
   # Cache analisis Sonar
   SONAR_USER_HOME: "${CI_PROJECT_DIR}/.sonar"
 
-# ================================
+# ================================ 
 # ADVISORY CHECKS (MR ONLY)
 # ================================
 
@@ -60,27 +60,18 @@ advice:go:
       echo "Changed Go files:"
       echo "$CHANGED_GO"
     - |
-      MOD_FILE="$(git ls-files 'application/backend/**/go.mod' | head -n 1 || true)"
-      if [ -n "$MOD_FILE" ]; then
-        MOD_DIR="$(dirname "$MOD_FILE")"
-      else
-        MOD_DIR="application/backend"
-      fi
-      echo "Go lint working dir: $MOD_DIR"
-      cd "$MOD_DIR"
-      REL_FILES="$(echo "$CHANGED_GO" | sed "s#^$MOD_DIR/##")"
+      cd application/backend/src
+      golangci-lint run --out-format checkstyle ./... > golangci-lint-report.checkstyle || true
     - |
-      golangci-lint run --out-format checkstyle $REL_FILES \
-        | tee golangci-lint-report.checkstyle \
-        | "$RD" -f=checkstyle -name="golangci-lint" \
+      cat application/backend/src/golangci-lint-report.checkstyle | "$RD" -f=checkstyle -name="golangci-lint" 
           -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
     - |
-      for f in $REL_FILES; do gofmt -d "$f"; done \
-        | "$RD" -f=diff -name="gofmt" \
+      for f in $(echo "$CHANGED_GO" | sed 's#^application/backend/##'); do gofmt -d "$f"; done \
+        | "$RD" -f=diff -name="gofmt" 
           -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
   artifacts:
     paths:
-      - "application/backend/golangci-lint-report.checkstyle"
+      - "application/backend/src/golangci-lint-report.checkstyle"
 
 advice:frontend:
   stage: lint
@@ -118,13 +109,8 @@ advice:frontend:
 
     # ==== Diff filter (exclude .eslintrc.*) ====
     - |
-      CHANGED_JS_ALL="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" \
-        | grep -E \"^${FE_APP_DIR}/.*\\.(js|ts|vue|cjs|mjs|jsx|tsx)$\" \
-        | grep -Ev \"/\.eslintrc\\.(cjs|js|json)$\" \
-        | sort -u || true)"
-      CHANGED_STYLE="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" \
-        | grep -E \"^${FE_APP_DIR}/.*\\.(css|scss|vue)$\" \
-        | sort -u || true)"
+      CHANGED_JS_ALL="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" | grep -E '^application/frontend/.*\.(js|ts|vue|cjs|mjs|jsx|tsx)$' | grep -Ev '/\.eslintrc\.(cjs|js|json)$' | sort -u || true)"
+      CHANGED_STYLE="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" | grep -E '^application/frontend/.*\.(css|scss|vue)$' | sort -u || true)"
       if [ -z "$CHANGED_JS_ALL" ] && [ -z "$CHANGED_STYLE" ]; then
         echo "No frontend files changed inside ${FE_APP_DIR}."
         exit 0
@@ -133,16 +119,17 @@ advice:frontend:
 
     # ==== Install deps (deterministic kalau ada lockfile) ====
     - |
-      if [ -f "$FE_APP_DIR/package-lock.json" ]; then
-        npm ci --prefix "$FE_APP_DIR" --ignore-scripts
+      cd $FE_APP_DIR
+      if [ -f "package-lock.json" ]; then
+        npm ci --ignore-scripts
       else
         echo "No lockfile in $FE_APP_DIR. Fallback to npm i (non-deterministic)."
-        npm i --prefix "$FE_APP_DIR" --ignore-scripts --legacy-peer-deps --no-audit
+        npm i --ignore-scripts --legacy-peer-deps --no-audit
       fi
 
     # ==== ESLint config path (tegas) ====
     - |
-      ESLINT_CONFIG="$FE_APP_DIR/.eslintrc.cjs"
+      ESLINT_CONFIG=".eslintrc.cjs"
       if [ -f "$ESLINT_CONFIG" ]; then
         echo "ESLint config found: $ESLINT_CONFIG"
       else
@@ -152,8 +139,7 @@ advice:frontend:
 
     # ==== Run ESLint (guard: pastikan plugin tersedia) ====
     - |
-      REL_JS="$(echo "$CHANGED_JS_ALL" | sed \"s#^${FE_APP_DIR}/##")"
-      cd "$FE_APP_DIR"
+      REL_JS="$(echo "$CHANGED_JS_ALL" | sed 's#^application/frontend/##')"
       npm i --no-save --ignore-scripts --legacy-peer-deps \
         eslint@^8 eslint-plugin-vue@^9 vue-eslint-parser@^9 \
         @typescript-eslint/parser@^7 @typescript-eslint/eslint-plugin@^7 typescript@^5 \
@@ -161,9 +147,8 @@ advice:frontend:
         @vue/eslint-config-typescript@^11 @vue/eslint-config-prettier@^10 \
         prettier@^3 eslint-config-prettier@^9 || true
       if [ -n "$REL_JS" ]; then
-        npx eslint -c ".eslintrc.cjs" -f checkstyle $REL_JS \
-          | tee eslint-report.checkstyle \
-          | "$RD" -f=checkstyle -name="eslint" \
+        npx eslint -c ".eslintrc.cjs" -f checkstyle $REL_JS > eslint-report.checkstyle || true
+        cat eslint-report.checkstyle | "$RD" -f=checkstyle -name="eslint" 
             -reporter=gitlab-mr-comment -filter-mode=diff_context -fail-on-error=false || true
       else
         echo "Skip ESLint: no JS/TS/Vue files changed."
@@ -173,12 +158,12 @@ advice:frontend:
     - |
       HAS_STYLELINT_CFG=""
       for n in stylelint.config.js stylelint.config.cjs stylelint.config.mjs .stylelintrc .stylelintrc.json .stylelintrc.cjs .stylelintrc.js; do
-        if [ -f "$FE_APP_DIR/$n" ]; then HAS_STYLELINT_CFG="$FE_APP_DIR/$n"; break; fi
+        if [ -f "$n" ]; then HAS_STYLELINT_CFG="$n"; break; fi
       done
-      REL_STYLE="$(echo "$CHANGED_STYLE" | sed \"s#^${FE_APP_DIR}/##")"
+      REL_STYLE="$(echo "$CHANGED_STYLE" | sed 's#^application/frontend/##')"
       if [ -n "$HAS_STYLELINT_CFG" ] && [ -n "$REL_STYLE" ]; then
-        npx -y stylelint -f json $REL_STYLE \
-          | "$RD" -f=stylelint -name="stylelint" \
+        npx -y stylelint -f json $REL_STYLE 
+          | "$RD" -f=stylelint -name="stylelint" 
             -reporter=gitlab-mr-comment -filter-mode=diff_context -fail-on-error=false || true
       else
         echo "Skip Stylelint: no config or no matching files."
@@ -194,6 +179,8 @@ ai_code_suggester:
     - trans-office-dev
   script:
     - pip install requests
+    - "if [ ! -f application/backend/src/golangci-lint-report.checkstyle ]; then touch application/backend/src/golangci-lint-report.checkstyle; fi"
+    - "if [ ! -f application/frontend/eslint-report.checkstyle ]; then touch application/frontend/eslint-report.checkstyle; fi"
     - python scripts/ai_code_suggester.py
   dependencies:
     - advice:go
@@ -212,10 +199,10 @@ ai_code_suggester:
 #     - gitleaks detect --redact --exit-code 0
 #   artifacts:
 #     when: always
-#     paths: [ "gitleaks*.json", "gitleaks*.sarif" ]
+#     paths: [ "gitleaks*.json", "goleaks*.sarif" ]
 #     expire_in: 7 days
 
-# ================================
+# ================================ 
 # SONARQUBE (MR + branch utama)
 # ================================
 
@@ -262,7 +249,7 @@ sonarqube-vulnerability-report:
       sast: gl-sast-sonar-report.json
   needs: ["build-sonar"]
 
-# ================================
+# ================================ 
 # EXISTING DEV/PROD PIPELINE
 # ================================
 
@@ -422,7 +409,7 @@ prod_prune_image:
   tags:
     - trans-office-dev
 
-# ================================
+# ================================ 
 # PROD
 # ================================
 
