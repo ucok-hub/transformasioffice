@@ -11,9 +11,10 @@ import LpFooter from '@/components/landingpage/layout/Footer.vue'
 import 'aos/dist/aos.css'
 import AOS from 'aos'
 
-console.log()
+// smoke-test: introduce an unused ref to trigger ESLint suggestion
+const unusedRef = ref(null)
 
-console.log("debug");
+// debug logs removed for cleaner output
 
 onMounted(() => {
   AOS.init()
