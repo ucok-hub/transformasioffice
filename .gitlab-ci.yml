@@ -178,8 +178,26 @@ ai_code_suggester:
   image: python:3.9-slim
   tags:
     - trans-office-dev
+  # Ensure this job runs after the lint jobs and has their artifacts available.
+  needs:
+    - job: advice:go
+      artifacts: true
+    - job: advice:frontend
+      artifacts: true
+  variables:
+    # Toggle to quickly disable AI suggestions from CI (can be overridden in project variables)
+    AI_SUGGESTER_ENABLED: "true"
+  allow_failure: true
+  before_script:
+    - python -m pip install --upgrade pip
   script:
-    - pip install requests
+    - set -e
+    - |
+      if [ "${AI_SUGGESTER_ENABLED}" != "true" ]; then
+        echo "AI suggester disabled by AI_SUGGESTER_ENABLED=${AI_SUGGESTER_ENABLED}";
+        exit 0;
+      fi
+    - pip install --no-cache-dir requests
     - python scripts/ai_code_suggester.py
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'

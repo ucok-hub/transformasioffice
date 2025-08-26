@@ -1,59 +1,119 @@
 import os
+import re
+import time
+import json
+import logging
 import requests
 import xml.etree.ElementTree as ET
 
-def get_code_snippet(file_path, line_number, context_lines=5):
-    """Extracts a code snippet from a file."""
-    with open(file_path, 'r') as f:
+logging.basicConfig(level=logging.INFO, format='[ai-suggester] %(levelname)s: %(message)s')
+
+
+def get_code_snippet(file_path, line_number, context_lines=5, max_chars=4000):
+    """Extracts a code snippet from a file with bounds and basic redaction."""
+    if not os.path.exists(file_path):
+        raise FileNotFoundError(file_path)
+
+    with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
         lines = f.readlines()
-    
-    start = max(0, line_number - context_lines)
+
+    start = max(0, line_number - context_lines - 1)
     end = min(len(lines), line_number + context_lines)
-    
-    snippet = ""
+
+    snippet_lines = []
     for i in range(start, end):
-        snippet += f"{i+1}: {lines[i]}"
+        snippet_lines.append(f"{i+1}: {lines[i].rstrip()}")
+
+    snippet = "\n".join(snippet_lines)
+    snippet = redact_potential_secrets(snippet)
+
+    if len(snippet) > max_chars:
+        snippet = snippet[:max_chars] + "\n...TRUNCATED..."
+
     return snippet
 
+
+def redact_potential_secrets(text):
+    """Simple heuristic to redact lines that look like secrets (key=val, API_KEY, SECRET)."""
+    redacted = []
+    secret_patterns = re.compile(r"(?i)(password|passwd|secret|api[_-]?key|token|access[_-]?key|aws_secret)")
+    for line in text.splitlines():
+        if secret_patterns.search(line) and ("=" in line or ":" in line or "\"" in line):
+            redacted.append(re.sub(r"(?<=[:=\"]).*", " ********", line))
+        else:
+            redacted.append(line)
+    return "\n".join(redacted)
+
+
+def _request_with_retries(url, headers=None, json=None, timeout=30, max_retries=3):
+    backoff = 1
+    for attempt in range(1, max_retries + 1):
+        try:
+            resp = requests.post(url, headers=headers, json=json, timeout=timeout)
+            if resp.status_code in (429, 502, 503, 504):
+                logging.warning("Transient error %s, attempt %d/%d", resp.status_code, attempt, max_retries)
+                time.sleep(backoff)
+                backoff *= 2
+                continue
+            resp.raise_for_status()
+            return resp
+        except requests.RequestException as e:
+            logging.warning("Request failed (attempt %d/%d): %s", attempt, max_retries, e)
+            if attempt == max_retries:
+                raise
+            time.sleep(backoff)
+            backoff *= 2
+
+
 def get_openai_suggestion(code_snippet, message):
-    """Gets a code suggestion from the OpenAI API."""
+    """Gets a code suggestion from the OpenAI API (chat completions)."""
+    api_key = os.environ.get('OPENAI_API_KEY')
+    if not api_key:
+        raise EnvironmentError('OPENAI_API_KEY not set in environment')
+
+    model = os.environ.get('OPENAI_MODEL', 'gpt-3.5-turbo')
+    api_base = os.environ.get('OPENAI_API_BASE', 'https://api.openai.com')
+
     headers = {
-        "Authorization": f"Bearer {os.environ['OPENAI_API_KEY']}",
+        "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json"
     }
-    
-    prompt = f"""
-    The following code has an issue:
-    
-    ```
-    {code_snippet}
-    ```
-    
-    The error message is: "{message}"
-    
-    Please provide a code suggestion to fix this issue.
-    """
-    
+
+    prompt = (
+        "The following code has an issue. Provide a concise, focused code change or suggestion. "
+        "If possible, return a suggested patch or exact code snippet only (use ```language blocks if necessary).\n\n"
+        f"Error message: {message}\n\nCode:\n{code_snippet}"
+    )
+
     data = {
-        "model": "gpt-3.5-turbo",
+        "model": model,
         "messages": [
-            {"role": "system", "content": "You are a helpful assistant that provides code suggestions."}, 
+            {"role": "system", "content": "You are a concise assistant that provides minimal, actionable code suggestions."},
             {"role": "user", "content": prompt}
-        ]
+        ],
+        "temperature": 0.0,
+        # allow caller to override max_tokens via env if desired
+        "max_tokens": int(os.environ.get('OPENAI_MAX_TOKENS', '512'))
     }
-    
-    response = requests.post("https://api.openai.com/v1/chat/completions", headers=headers, json=data)
-    response.raise_for_status()
-    
-    return response.json()["choices"][0]["message"]["content"].strip()
+
+    url = f"{api_base.rstrip('/')}/v1/chat/completions"
+    resp = _request_with_retries(url, headers=headers, json=data)
+    payload = resp.json()
+    return payload.get("choices", [])[0].get("message", {}).get("content", "").strip()
+
 
 def post_gitlab_comment(project_id, merge_request_iid, filename, line, suggestion):
-    """Posts a comment to a GitLab merge request."""
-    headers = {"PRIVATE-TOKEN": os.environ['GITLAB_TOKEN']}
-    
-    # Create a new discussion
-    discussion_url = f"https://gitlab.com/api/v4/projects/{project_id}/merge_requests/{merge_request_iid}/discussions"
-    
+    """Posts a comment to a GitLab merge request using the CI server URL when available."""
+    gitlab_token = os.environ.get('GITLAB_TOKEN')
+    if not gitlab_token:
+        raise EnvironmentError('GITLAB_TOKEN not set in environment')
+
+    server = os.environ.get('CI_SERVER_URL', os.environ.get('GITLAB_API_URL', 'https://gitlab.com'))
+    api_base = server.rstrip('/') + '/api/v4'
+    discussion_url = f"{api_base}/projects/{project_id}/merge_requests/{merge_request_iid}/discussions"
+
+    headers = {"PRIVATE-TOKEN": gitlab_token}
+
     position = {
         "position_type": "text",
         "base_sha": os.environ.get("CI_MERGE_REQUEST_DIFF_BASE_SHA"),
@@ -61,36 +121,65 @@ def post_gitlab_comment(project_id, merge_request_iid, filename, line, suggestio
         "new_path": filename,
         "new_line": line
     }
-    
-    data = {
-        "body": f"**AI Code Suggestion:**\n\n````suggestion\n{suggestion}\n````",
-        "position": position
-    }
-    
-    response = requests.post(discussion_url, headers=headers, json=data)
-    response.raise_for_status()
+
+    body = "**AI Code Suggestion:**\n\n" + "```suggestion\n" + suggestion + "\n```"
+
+    data = {"body": body, "position": position}
+
+    _request_with_retries(discussion_url, headers=headers, json=data)
 
 
 def process_checkstyle_report(report_path):
     """Processes a checkstyle report and posts suggestions."""
+    logging.info('Processing report: %s', report_path)
     tree = ET.parse(report_path)
     root = tree.getroot()
-    
+
     for file_element in root.findall('file'):
         filename = file_element.get('name')
         for error in file_element.findall('error'):
-            line = int(error.get('line'))
-            message = error.get('message')
-            
+            try:
+                line = int(error.get('line'))
+            except (TypeError, ValueError):
+                line = 1
+            message = error.get('message') or ''
+
+            # Normalize filename: check if path is relative to repo
+            if filename and filename.startswith('/'):  # absolute path -> try to relativize
+                rel = os.path.relpath(filename, start=os.getcwd())
+                if os.path.exists(rel):
+                    filename = rel
+
             try:
                 code_snippet = get_code_snippet(filename, line)
-                suggestion = get_openai_suggestion(code_snippet, message)
-                post_gitlab_comment(os.environ['CI_PROJECT_ID'], os.environ['CI_MERGE_REQUEST_IID'], filename, line, suggestion)
             except Exception as e:
-                print(f"Error processing {filename}:{line}: {e}")
+                logging.warning('Could not read file %s: %s', filename, e)
+                continue
+
+            try:
+                suggestion = get_openai_suggestion(code_snippet, message)
+            except Exception as e:
+                logging.warning('OpenAI suggestion failed for %s:%s: %s', filename, line, e)
+                continue
+
+            try:
+                post_gitlab_comment(os.environ['CI_PROJECT_ID'], os.environ['CI_MERGE_REQUEST_IID'], filename, line, suggestion)
+                logging.info('Posted suggestion for %s:%s', filename, line)
+            except Exception as e:
+                logging.warning('Failed to post GitLab comment for %s:%s: %s', filename, line, e)
+
 
 if __name__ == "__main__":
-    if os.path.exists("application/backend/golangci-lint-report.checkstyle"):
-        process_checkstyle_report("application/backend/golangci-lint-report.checkstyle")
-    if os.path.exists("application/frontend/eslint-report.checkstyle"):
-        process_checkstyle_report("application/frontend/eslint-report.checkstyle")
+    # The CI writes lint reports in different locations; check both common paths.
+    candidates = [
+        "application/backend/src/golangci-lint-report.checkstyle",
+        "application/backend/golangci-lint-report.checkstyle",
+        "application/frontend/eslint-report.checkstyle",
+    ]
+
+    for p in candidates:
+        if os.path.exists(p):
+            try:
+                process_checkstyle_report(p)
+            except Exception as e:
+                logging.error('Error processing report %s: %s', p, e)
