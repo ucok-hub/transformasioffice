@@ -39,3 +39,8 @@ application/frontend/uploads
 # Local SonarQube instance
 sonarqube/
 
+# Frontend build / deps
+application/frontend/node_modules/
+application/frontend/.nuxt/
+application/frontend/.output/
+
