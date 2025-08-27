@@ -125,13 +125,20 @@ advice:frontend:
         npm i --ignore-scripts --legacy-peer-deps --no-audit
       fi
 
-    # ==== ESLint config path (tegas) ====
+    # ==== ESLint config path (search common locations in FE app and src) ====
     - |
-      ESLINT_CONFIG=".eslintrc.cjs"
-      if [ -f "$ESLINT_CONFIG" ]; then
+      ESLINT_CONFIG=""
+      # check common config locations (prefer FE app root, then src, then repo root)
+      for p in "$FE_APP_DIR/.eslintrc.cjs" "$FE_APP_DIR/.eslintrc.js" "$FE_APP_DIR/.eslintrc.json" "$FE_APP_DIR/src/.eslintrc.cjs" "$FE_APP_DIR/src/.eslintrc.js" "./.eslintrc.cjs" "./.eslintrc.js"; do
+        if [ -f "$p" ]; then
+          ESLINT_CONFIG="$p"
+          break
+        fi
+      done
+      if [ -n "$ESLINT_CONFIG" ]; then
         echo "ESLint config found: $ESLINT_CONFIG"
       else
-        echo "Skip ESLint: $ESLINT_CONFIG not found."
+        echo "Skip ESLint: no ESLint config found in $FE_APP_DIR or $FE_APP_DIR/src or repo root."
         exit 0
       fi
 
@@ -145,9 +152,14 @@ advice:frontend:
         @vue/eslint-config-typescript@^11 @vue/eslint-config-prettier@^10 \
         prettier@^3 eslint-config-prettier@^9 || true
       if [ -n "$REL_JS" ]; then
-        npx eslint -c ".eslintrc.cjs" -f checkstyle $REL_JS > eslint-report.checkstyle || true
+        # run ESLint from FE dir so node_modules resolution is local, but use discovered config path
+        cd "$FE_APP_DIR"
+        npx eslint -c "$CI_PROJECT_DIR/$ESLINT_CONFIG" -f checkstyle $REL_JS > eslint-report.checkstyle || true
         cat eslint-report.checkstyle | "$RD" -f=checkstyle -name="eslint" \
             -reporter=gitlab-mr-comment -filter-mode=diff_context -fail-on-error=false || true
+        # move report to repository root for artifact upload
+        mv eslint-report.checkstyle "$CI_PROJECT_DIR/application/frontend/eslint-report.checkstyle" || true
+        cd - >/dev/null || true
       else
         echo "Skip ESLint: no JS/TS/Vue files changed."
       fi
