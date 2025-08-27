@@ -74,8 +74,7 @@ advice:go:
 advice:frontend:
   stage: lint
   image: node:20-alpine
-  tags:
-    - trans-office-dev
+  tags: [trans-office-dev]
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
   allow_failure: true
@@ -83,8 +82,9 @@ advice:frontend:
     FE_APP_DIR: "application/frontend"
   before_script:
     - apk add --no-cache git curl
-    - curl -sfL https://raw.githubusercontent.com/reviewdog/reviewdog/master/install.sh | sh -s -- -b ./bin v${REVIEWDOG_VERSION}
-    - export REVIEWDOG_GITLAB_API_TOKEN="$GITLAB_TOKEN"
+    # reviewdog
+    - curl -sfL https://raw.githubusercontent.com/reviewdog/reviewdog/master/install.sh | sh -s -- -b ./bin ${REVIEWDOG_VERSION:+v$REVIEWDOG_VERSION}
+    - export REVIEWDOG_GITLAB_API_TOKEN="${GITLAB_TOKEN:-$CI_JOB_TOKEN}"
     - export RD="$CI_PROJECT_DIR/bin/reviewdog"
   script:
     - set -e
@@ -99,88 +99,107 @@ advice:frontend:
 
     # ==== FE root ====
     - |
-      if [ ! -f "$FE_APP_DIR/package.json" ]; then
+      FE_DIR="$CI_PROJECT_DIR/$FE_APP_DIR"
+      if [ ! -f "$FE_DIR/package.json" ]; then
         echo "ERROR: $FE_APP_DIR/package.json not found. Commit FE lint dev-deps first."
         exit 1
       fi
-      echo "Frontend root detected at: $FE_APP_DIR"
+      echo "Frontend root: $FE_DIR"
 
     # ==== Diff filter (exclude .eslintrc.*) ====
     - |
-      CHANGED_JS_ALL="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" | grep -E '^application/frontend/.*\.(js|ts|vue|cjs|mjs|jsx|tsx)$' | grep -Ev '/\.eslintrc\.(cjs|js|json)$' | sort -u || true)"
-      CHANGED_STYLE="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" | grep -E '^application/frontend/.*\.(css|scss|vue)$' | sort -u || true)"
+      CHANGED_JS_ALL="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" \
+        | grep -E '^'"$FE_APP_DIR"'/.*\.(js|ts|vue|cjs|mjs|jsx|tsx)$' \
+        | grep -Ev '/\.eslintrc\.(cjs|js|json)$' \
+        | sort -u || true)"
+      CHANGED_STYLE="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" \
+        | grep -E '^'"$FE_APP_DIR"'/.*\.(css|scss|vue)$' \
+        | sort -u || true)"
       if [ -z "$CHANGED_JS_ALL" ] && [ -z "$CHANGED_STYLE" ]; then
-        echo "No frontend files changed inside ${FE_APP_DIR}."
+        echo "No frontend files changed under $FE_APP_DIR."
         exit 0
       fi
       echo "Changed FE files:"; echo "$CHANGED_JS_ALL"; echo "$CHANGED_STYLE"
 
-    # ==== Install deps (deterministic kalau ada lockfile) ====
+    # ==== Install deps (deterministic if lockfile exists) ====
     - |
-      cd "$CI_PROJECT_DIR/$FE_APP_DIR"
-      if [ -f "package-lock.json" ]; then
-        npm ci --ignore-scripts
+      if [ -f "$FE_DIR/package-lock.json" ]; then
+        npm ci --prefix "$FE_DIR" --ignore-scripts
       else
         echo "No lockfile in $FE_APP_DIR. Fallback to npm i (non-deterministic)."
-        npm i --ignore-scripts --legacy-peer-deps --no-audit
+        npm i --prefix "$FE_DIR" --ignore-scripts --legacy-peer-deps --no-audit
       fi
 
-    # ==== ESLint config path (search common locations in FE app and src) ====
+    # ==== ESLint config detection (di FE root saja) ====
     - |
-      ESLINT_CONFIG=""
-      # check common config locations (prefer FE app root, then src, then repo root)
-      for p in "$FE_APP_DIR/.eslintrc.cjs" "$FE_APP_DIR/.eslintrc.js" "$FE_APP_DIR/.eslintrc.json" "$FE_APP_DIR/src/.eslintrc.cjs" "$FE_APP_DIR/src/.eslintrc.js" "./.eslintrc.cjs" "./.eslintrc.js"; do
-        if [ -f "$p" ]; then
-          ESLINT_CONFIG="$p"
-          break
-        fi
+      ESLINT_RC=""
+      for c in eslint.config.js eslint.config.cjs eslint.config.mjs .eslintrc.cjs .eslintrc.js .eslintrc.json; do
+        if [ -f "$FE_DIR/$c" ]; then ESLINT_RC="$FE_DIR/$c"; break; fi
       done
-      if [ -n "$ESLINT_CONFIG" ]; then
-        echo "ESLint config found: $ESLINT_CONFIG"
+      if [ -n "$ESLINT_RC" ]; then
+        echo "ESLint config: $ESLINT_RC"
       else
-        echo "Skip ESLint: no ESLint config found in $FE_APP_DIR or $FE_APP_DIR/src or repo root."
-        exit 0
+        echo "No ESLint config found in $FE_DIR; ESLint will be skipped (Prettier still runs)."
       fi
 
-    # ==== Run ESLint (guard: pastikan plugin tersedia) ====
+    # ==== Run ESLint (path & plugin resolution ke FE root) ====
     - |
-      REL_JS="$(echo "$CHANGED_JS_ALL" | sed 's#^application/frontend/##')"
-      npm i --no-save --ignore-scripts --legacy-peer-deps \
-        eslint@^8 eslint-plugin-vue@^9 vue-eslint-parser@^9 \
-        @typescript-eslint/parser@^7 @typescript-eslint/eslint-plugin@^7 typescript@^5 \
-        eslint-plugin-import@^2 eslint-import-resolver-typescript@^3 \
-        @vue/eslint-config-typescript@^11 @vue/eslint-config-prettier@^10 \
-        prettier@^3 eslint-config-prettier@^9 || true
-      if [ -n "$REL_JS" ]; then
-        # run ESLint from FE dir so node_modules resolution is local, but use discovered config path
-        cd "$CI_PROJECT_DIR/$FE_APP_DIR"
-        npx eslint -c "$CI_PROJECT_DIR/$ESLINT_CONFIG" -f checkstyle $REL_JS > eslint-report.checkstyle || true
-        cat eslint-report.checkstyle | "$RD" -f=checkstyle -name="eslint" \
-            -reporter=gitlab-mr-comment -filter-mode=diff_context -fail-on-error=false || true
-        # move report to repository root for artifact upload
-        mv eslint-report.checkstyle "$CI_PROJECT_DIR/application/frontend/eslint-report.checkstyle" || true
-        cd - >/dev/null || true
+      if [ -n "$CHANGED_JS_ALL" ] && [ -n "$ESLINT_RC" ]; then
+        REL_JS="$(echo "$CHANGED_JS_ALL" | sed 's#^'"$FE_APP_DIR"'/##')"
+        npx --prefix "$FE_DIR" eslint \
+          --config "$ESLINT_RC" \
+          --resolve-plugins-relative-to "$FE_DIR" \
+          --cwd "$FE_DIR" \
+          $REL_JS -f unix --no-error-on-unmatched-pattern || true \
+        | "$RD" -f=eslint -name="eslint (advisory)" -reporter=gitlab-mr-discussion -level=warning
+
+        # (opsional) simpan report checkstyle sederhana untuk artifact (tidak wajib)
+        # Jika ingin artifact, aktifkan blok ini:
+        # npx --prefix "$FE_DIR" eslint --config "$ESLINT_RC" --resolve-plugins-relative-to "$FE_DIR" --cwd "$FE_DIR" $REL_JS -f checkstyle > "$FE_DIR/eslint-report.checkstyle" || true
       else
-        echo "Skip ESLint: no JS/TS/Vue files changed."
+        echo "Skip ESLint: no JS/TS/Vue files or no config."
+      fi
+
+    # ==== Prettier: cek + suggested changes via diff (Apply suggestion di MR) ====
+    - |
+      if [ -n "$CHANGED_JS_ALL" ]; then
+        REL_JS="$(echo "$CHANGED_JS_ALL" | sed 's#^'"$FE_APP_DIR"'/##')"
+
+        # 1) Check (non-blocking)
+        ( cd "$FE_DIR" && npx prettier -c $REL_JS ) 2>&1 \
+        | sed 's/^/[prettier] /' \
+        | "$RD" -f=checkstyle -name="prettier (advisory)" -reporter=gitlab-mr-discussion -level=info || true
+
+        # 2) Suggested changes (buat patch dari hasil write lalu kirim sebagai diff)
+        ( cd "$FE_DIR" && npx prettier --write $REL_JS ) || true
+        git -C "$CI_PROJECT_DIR" diff -U3 -- $CHANGED_JS_ALL \
+        | "$RD" -f=diff -name="prettier (suggestions)" -reporter=gitlab-mr-discussion -level=info || true
+
+        # Kembalikan working tree (opsional; tiap job kontainer sudah ephemeral)
+        git -C "$CI_PROJECT_DIR" checkout -- .
       fi
 
     # ==== Stylelint (opsional) ====
     - |
-      HAS_STYLELINT_CFG=""
-      for n in stylelint.config.js stylelint.config.cjs stylelint.config.mjs .stylelintrc .stylelintrc.json .stylelintrc.cjs .stylelintrc.js; do
-        if [ -f "$n" ]; then HAS_STYLELINT_CFG="$n"; break; fi
-      done
-      REL_STYLE="$(echo "$CHANGED_STYLE" | sed 's#^application/frontend/##')"
-      if [ -n "$HAS_STYLELINT_CFG" ] && [ -n "$REL_STYLE" ]; then
-        npx -y stylelint -f json $REL_STYLE \
-          | "$RD" -f=stylelint -name="stylelint" \
-            -reporter=gitlab-mr-comment -filter-mode=diff_context -fail-on-error=false || true
-      else
-        echo "Skip Stylelint: no config or no matching files."
+      if [ -n "$CHANGED_STYLE" ]; then
+        REL_STYLE="$(echo "$CHANGED_STYLE" | sed 's#^'"$FE_APP_DIR"'/##')"
+        HAS_STYLELINT_CFG=""
+        for n in stylelint.config.js stylelint.config.cjs stylelint.config.mjs .stylelintrc .stylelintrc.json .stylelintrc.cjs .stylelintrc.js; do
+          if [ -f "$FE_DIR/$n" ]; then HAS_STYLELINT_CFG="$n"; break; fi
+        done
+        if [ -n "$HAS_STYLELINT_CFG" ]; then
+          ( cd "$FE_DIR" && npx -y stylelint -f json $REL_STYLE ) \
+          | "$RD" -f=stylelint -name="stylelint (advisory)" -reporter=gitlab-mr-discussion -level=warning || true
+        else
+          echo "Skip Stylelint: no config under $FE_DIR."
+        fi
       fi
+
   artifacts:
+    when: always
     paths:
       - "application/frontend/eslint-report.checkstyle"
+    expire_in: 3 days
 
 ai_code_suggester:
   stage: lint
