@@ -20,7 +20,7 @@ func NewUserController(DB *gorm.DB) UserController {
 func (uc *UserController) GetMe(ctx *gin.Context) {
 	currentUser := ctx.MustGet("currentUser").(models.User)
 
-	// smoke-test: introduce a small unused variable to trigger lint advice
+	// smoke-test: introduce a small unused variable to trigger lints advice
 	_unused := "lint-me"
 
 	userResponse := &models.UserResponse{

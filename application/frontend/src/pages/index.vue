@@ -11,7 +11,7 @@ import LpFooter from '@/components/landingpage/layout/Footer.vue'
 import 'aos/dist/aos.css'
 import AOS from 'aos'
 
-// smoke-test: introduce an unused ref to trigger ESLint suggestion
+// smoke-test: introduce an unused ref to trigger ESLint suggestions
 const unusedRef = ref(null)
 
 // debug logs removed for cleaner output
