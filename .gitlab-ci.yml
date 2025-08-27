@@ -117,7 +117,7 @@ advice:frontend:
 
     # ==== Install deps (deterministic kalau ada lockfile) ====
     - |
-      cd $FE_APP_DIR
+      cd "$CI_PROJECT_DIR/$FE_APP_DIR"
       if [ -f "package-lock.json" ]; then
         npm ci --ignore-scripts
       else
@@ -153,7 +153,7 @@ advice:frontend:
         prettier@^3 eslint-config-prettier@^9 || true
       if [ -n "$REL_JS" ]; then
         # run ESLint from FE dir so node_modules resolution is local, but use discovered config path
-        cd "$FE_APP_DIR"
+        cd "$CI_PROJECT_DIR/$FE_APP_DIR"
         npx eslint -c "$CI_PROJECT_DIR/$ESLINT_CONFIG" -f checkstyle $REL_JS > eslint-report.checkstyle || true
         cat eslint-report.checkstyle | "$RD" -f=checkstyle -name="eslint" \
             -reporter=gitlab-mr-comment -filter-mode=diff_context -fail-on-error=false || true
