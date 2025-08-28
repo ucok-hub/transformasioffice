@@ -132,8 +132,19 @@ def post_gitlab_comment(project_id, merge_request_iid, filename, line, suggestio
 def process_checkstyle_report(report_path):
     """Processes a checkstyle report and posts suggestions."""
     logging.info('Processing report: %s', report_path)
-    tree = ET.parse(report_path)
-    root = tree.getroot()
+    if not os.path.exists(report_path):
+        logging.warning('Report not found: %s', report_path)
+        return
+    # skip empty files
+    if os.path.getsize(report_path) == 0:
+        logging.warning('Report %s is empty; skipping.', report_path)
+        return
+    try:
+        tree = ET.parse(report_path)
+        root = tree.getroot()
+    except ET.ParseError as e:
+        logging.error('Failed to parse XML report %s: %s', report_path, e)
+        return
 
     for file_element in root.findall('file'):
         filename = file_element.get('name')
@@ -176,10 +187,13 @@ if __name__ == "__main__":
         "application/backend/golangci-lint-report.checkstyle",
         "application/frontend/eslint-report.checkstyle",
     ]
-
+    found = False
     for p in candidates:
         if os.path.exists(p):
+            found = True
             try:
                 process_checkstyle_report(p)
             except Exception as e:
                 logging.error('Error processing report %s: %s', p, e)
+    if not found:
+        logging.info('No checkstyle artifacts found among candidates: %s', candidates)

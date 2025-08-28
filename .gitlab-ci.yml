@@ -59,10 +59,21 @@ advice:go:
       echo "$CHANGED_GO"
     - |
       cd application/backend/src
-      golangci-lint run --out-format=checkstyle ./... > golangci-lint-report.checkstyle || true
-    - |
-      cat golangci-lint-report.checkstyle | "$RD" -f=checkstyle -name="golangci-lint" \
+      # Try supported output flags for the installed golangci-lint, fallback to plain run
+      if golangci-lint --help 2>&1 | grep -q -- '--out-format'; then
+        golangci-lint run --out-format=checkstyle ./... > golangci-lint-report.checkstyle || true
+      elif golangci-lint --help 2>&1 | grep -q -- '--format'; then
+        golangci-lint run --format=checkstyle ./... > golangci-lint-report.checkstyle || true
+      else
+        golangci-lint run ./... > golangci-lint-report.checkstyle || true
+      fi
+      # Only feed to reviewdog if file exists and is non-empty
+      if [ -s golangci-lint-report.checkstyle ]; then
+        cat golangci-lint-report.checkstyle | "$RD" -f=checkstyle -name="golangci-lint" \
           -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
+      else
+        echo "No golangci-lint checkstyle output; skipping reviewdog."
+      fi
     - |
       for f in $(echo "$CHANGED_GO" | sed 's#^application/backend/src/##'); do gofmt -d "$f"; done \
         | "$RD" -f=diff -name="gofmt" \
@@ -82,14 +93,14 @@ advice:frontend:
     FE_APP_DIR: "application/frontend"
   before_script:
     - apk add --no-cache git curl
-    # reviewdog
+    # install reviewdog
     - curl -sfL https://raw.githubusercontent.com/reviewdog/reviewdog/master/install.sh | sh -s -- -b ./bin ${REVIEWDOG_VERSION:+v$REVIEWDOG_VERSION}
     - export REVIEWDOG_GITLAB_API_TOKEN="${GITLAB_TOKEN:-$CI_JOB_TOKEN}"
     - export RD="$CI_PROJECT_DIR/bin/reviewdog"
   script:
     - set -e
 
-    # ==== BASE SHA (stabil) ====
+    # ==== BASE SHA ====
     - |
       BASE_SHA="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"
       if [ -z "$BASE_SHA" ]; then
@@ -100,13 +111,10 @@ advice:frontend:
     # ==== FE root ====
     - |
       FE_DIR="$CI_PROJECT_DIR/$FE_APP_DIR"
-      if [ ! -f "$FE_DIR/package.json" ]; then
-        echo "ERROR: $FE_APP_DIR/package.json not found. Commit FE lint dev-deps first."
-        exit 1
-      fi
+      test -f "$FE_DIR/package.json" || { echo "ERROR: $FE_APP_DIR/package.json not found"; exit 1; }
       echo "Frontend root: $FE_DIR"
 
-    # ==== Diff filter (exclude .eslintrc.*) ====
+    # ==== Diff filter ====
     - |
       CHANGED_JS_ALL="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" \
         | grep -E '^'"$FE_APP_DIR"'/.*\.(js|ts|vue|cjs|mjs|jsx|tsx)$' \
@@ -121,62 +129,63 @@ advice:frontend:
       fi
       echo "Changed FE files:"; echo "$CHANGED_JS_ALL"; echo "$CHANGED_STYLE"
 
-    # ==== Install deps (deterministic if lockfile exists) ====
+    # ==== Install deps ====
     - |
       if [ -f "$FE_DIR/package-lock.json" ]; then
         npm ci --prefix "$FE_DIR" --ignore-scripts
       else
-        echo "No lockfile in $FE_APP_DIR. Fallback to npm i (non-deterministic)."
         npm i --prefix "$FE_DIR" --ignore-scripts --legacy-peer-deps --no-audit
       fi
 
-    # ==== ESLint config detection (di FE root saja) ====
+    # ==== Detect ESLint config ====
     - |
       ESLINT_RC=""
       for c in eslint.config.js eslint.config.cjs eslint.config.mjs .eslintrc.cjs .eslintrc.js .eslintrc.json; do
-        if [ -f "$FE_DIR/$c" ]; then ESLINT_RC="$FE_DIR/$c"; break; fi
+        if [ -f "$FE_DIR/$c" ]; then ESLINT_RC="$c"; break; fi
       done
-      if [ -n "$ESLINT_RC" ]; then
-        echo "ESLint config: $ESLINT_RC"
-      else
-        echo "No ESLint config found in $FE_DIR; ESLint will be skipped (Prettier still runs)."
-      fi
+      if [ -n "$ESLINT_RC" ]; then echo "ESLint config: $ESLINT_RC"; fi
 
-    # ==== Run ESLint (path & plugin resolution ke FE root) ====
+    # ==== Run ESLint (tanpa --cwd; jalankan dari FE_DIR) ====
     - |
       if [ -n "$CHANGED_JS_ALL" ] && [ -n "$ESLINT_RC" ]; then
-        REL_JS="$(echo "$CHANGED_JS_ALL" | sed 's#^'"$FE_APP_DIR"'/##')"
-        npx --prefix "$FE_DIR" eslint \
-          --config "$ESLINT_RC" \
-          --resolve-plugins-relative-to "$FE_DIR" \
-          --cwd "$FE_DIR" \
-          $REL_JS -f unix --no-error-on-unmatched-pattern || true \
-        | "$RD" -f=eslint -name="eslint (advisory)" -reporter=gitlab-mr-discussion -level=warning
+        REL_JS="$(printf '%s\n' "$CHANGED_JS_ALL" | sed \"s#^$FE_APP_DIR/##\")"
+        # Run ESLint from the frontend directory so plugins resolve against local node_modules
+        ( cd "$FE_DIR" && npx eslint -c "$ESLINT_RC" -f unix --no-error-on-unmatched-pattern $REL_JS ) || true \
+          | "$RD" -f=eslint -name="eslint (advisory)" -reporter=gitlab-mr-discussion -level=warning || true
 
-        # (opsional) simpan report checkstyle sederhana untuk artifact (tidak wajib)
-        # Jika ingin artifact, aktifkan blok ini:
-        # npx --prefix "$FE_DIR" eslint --config "$ESLINT_RC" --resolve-plugins-relative-to "$FE_DIR" --cwd "$FE_DIR" $REL_JS -f checkstyle > "$FE_DIR/eslint-report.checkstyle" || true
+        # Also write a checkstyle report so ai_code_suggester can consume it downstream
+        ( cd "$FE_DIR" && npx eslint -c "$ESLINT_RC" -f checkstyle $REL_JS > eslint-report.checkstyle ) || true
+        # move to expected artifact location
+        if [ -s "$FE_DIR/eslint-report.checkstyle" ]; then
+          mv "$FE_DIR/eslint-report.checkstyle" "$CI_PROJECT_DIR/application/frontend/eslint-report.checkstyle" || true
+        else
+          echo "No ESLint checkstyle output was produced."
+        fi
       else
-        echo "Skip ESLint: no JS/TS/Vue files or no config."
+        echo "Skip ESLint: no files or no config."
       fi
 
-    # ==== Prettier: cek + suggested changes via diff (Apply suggestion di MR) ====
+    # ==== Prettier: check + suggestions (guard diff kosong) ====
     - |
       if [ -n "$CHANGED_JS_ALL" ]; then
         REL_JS="$(echo "$CHANGED_JS_ALL" | sed 's#^'"$FE_APP_DIR"'/##')"
 
-        # 1) Check (non-blocking)
+        # Check non-blocking
         ( cd "$FE_DIR" && npx prettier -c $REL_JS ) 2>&1 \
         | sed 's/^/[prettier] /' \
         | "$RD" -f=checkstyle -name="prettier (advisory)" -reporter=gitlab-mr-discussion -level=info || true
 
-        # 2) Suggested changes (buat patch dari hasil write lalu kirim sebagai diff)
+        # Write lalu kirim diff hanya jika ada patch
         ( cd "$FE_DIR" && npx prettier --write $REL_JS ) || true
-        git -C "$CI_PROJECT_DIR" diff -U3 -- $CHANGED_JS_ALL \
-        | "$RD" -f=diff -name="prettier (suggestions)" -reporter=gitlab-mr-discussion -level=info || true
-
-        # Kembalikan working tree (opsional; tiap job kontainer sudah ephemeral)
-        git -C "$CI_PROJECT_DIR" checkout -- .
+        git -C "$CI_PROJECT_DIR" diff -U3 -- $CHANGED_JS_ALL > /tmp/prettier.patch || true
+        if [ -s /tmp/prettier.patch ]; then
+          cat /tmp/prettier.patch \
+          | "$RD" -f=diff -name="prettier (suggestions)" -reporter=gitlab-mr-discussion -level=info || true
+          # kembalikan working tree (opsional)
+          git -C "$CI_PROJECT_DIR" checkout -- $CHANGED_JS_ALL || true
+        else
+          echo "No Prettier suggestions."
+        fi
       fi
 
     # ==== Stylelint (opsional) ====
@@ -191,7 +200,7 @@ advice:frontend:
           ( cd "$FE_DIR" && npx -y stylelint -f json $REL_STYLE ) \
           | "$RD" -f=stylelint -name="stylelint (advisory)" -reporter=gitlab-mr-discussion -level=warning || true
         else
-          echo "Skip Stylelint: no config under $FE_DIR."
+          echo "Skip Stylelint: no config."
         fi
       fi
 
