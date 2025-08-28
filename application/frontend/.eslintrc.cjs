@@ -18,8 +18,8 @@ module.exports = {
     '@vue/eslint-config-typescript/recommended',
     'plugin:import/recommended',
     'plugin:import/typescript',
-    // Lebih simpel utk Nuxt 3: matikan konflik styling via Prettier
-    '@vue/eslint-config-prettier',
+    // Use Prettier to disable conflicting stylistic ESLint rules
+    'prettier',
   ],
 
   plugins: ['vue', '@typescript-eslint', 'import'],
