@@ -28,7 +28,7 @@ variables:
 
 advice:go:
   stage: lint
-  image: golangci/golangci-lint:latest
+  image: golangci/golangci-lint:v1.54.2
   tags:
     - trans-office-dev
   rules:
@@ -148,7 +148,7 @@ advice:frontend:
     # ==== Run ESLint (tanpa --cwd; jalankan dari FE_DIR) ====
     - |
       if [ -n "$CHANGED_JS_ALL" ] && [ -n "$ESLINT_RC" ]; then
-        REL_JS="$(printf '%s\n' "$CHANGED_JS_ALL" | sed \"s#^$FE_APP_DIR/##\")"
+        REL_JS=$(printf '%s\n' "$CHANGED_JS_ALL" | sed "s#^$FE_APP_DIR/##")
         # Run ESLint from the frontend directory so plugins resolve against local node_modules
         ( cd "$FE_DIR" && npx eslint -c "$ESLINT_RC" -f unix --no-error-on-unmatched-pattern $REL_JS ) || true \
           | "$RD" -f=eslint -name="eslint (advisory)" -reporter=gitlab-mr-discussion -level=warning || true
