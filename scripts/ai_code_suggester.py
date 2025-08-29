@@ -73,7 +73,8 @@ def get_openai_suggestion(code_snippet, message):
     if not api_key:
         raise EnvironmentError('OPENAI_API_KEY not set in environment')
 
-    model = os.environ.get('OPENAI_MODEL', 'gpt-3.5-turbo')
+    primary_model = os.environ.get('OPENAI_MODEL', 'gpt-5')
+    fallback_model = os.environ.get('OPENAI_FALLBACK_MODEL', 'gpt-4o-mini')
     api_base = os.environ.get('OPENAI_API_BASE', 'https://api.openai.com')
 
     headers = {
@@ -82,26 +83,52 @@ def get_openai_suggestion(code_snippet, message):
     }
 
     prompt = (
-        "The following code has an issue. Provide a concise, focused code change or suggestion. "
-        "If possible, return a suggested patch or exact code snippet only (use ```language blocks if necessary).\n\n"
+        "You are reviewing a code issue and must output ONLY the corrected replacement lines. "
+        "Do not include explanations or markdown/code fences.\n\n"
         f"Error message: {message}\n\nCode:\n{code_snippet}"
     )
 
-    data = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": "You are a concise assistant that provides minimal, actionable code suggestions."},
-            {"role": "user", "content": prompt}
-        ],
-        "temperature": 0.0,
-        # allow caller to override max_tokens via env if desired
-        "max_tokens": int(os.environ.get('OPENAI_MAX_TOKENS', '512'))
-    }
+    def _call(model_name: str):
+        data = {
+            "model": model_name,
+            "messages": [
+                {"role": "system", "content": "Return only the exact replacement code, no explanations, no backticks."},
+                {"role": "user", "content": prompt}
+            ],
+            "temperature": 0.0,
+            "max_tokens": int(os.environ.get('OPENAI_MAX_TOKENS', '512')),
+        }
+        url = f"{api_base.rstrip('/')}/v1/chat/completions"
+        resp = _request_with_retries(url, headers=headers, json=data)
+        payload = resp.json()
+        return payload.get("choices", [])[0].get("message", {}).get("content", "").strip()
 
-    url = f"{api_base.rstrip('/')}/v1/chat/completions"
-    resp = _request_with_retries(url, headers=headers, json=data)
-    payload = resp.json()
-    return payload.get("choices", [])[0].get("message", {}).get("content", "").strip()
+    try:
+        return _call(primary_model)
+    except Exception as e:
+        logging.warning("Primary model '%s' failed: %s. Trying fallback '%s'", primary_model, e, fallback_model)
+        return _call(fallback_model)
+
+
+def _extract_replacement_text(s: str) -> str:
+    """Extract code-only suggestion from model output.
+    - Prefer ```suggestion blocks
+    - Else take first fenced code block
+    - Else strip leading prose and keep likely code lines
+    """
+    # 1) ```suggestion block
+    m = re.search(r"```suggestion\n([\s\S]*?)\n```", s, re.IGNORECASE)
+    if m:
+        return m.group(1).strip()
+    # 2) any fenced code block
+    m = re.search(r"```[a-zA-Z0-9+\-_.]*\n([\s\S]*?)\n```", s)
+    if m:
+        return m.group(1).strip()
+    # 3) Heuristic: drop lines that look like prose
+    lines = [ln for ln in s.splitlines() if ln.strip() and not re.match(r"^[A-Za-z].*:\s*$", ln.strip())]
+    # Avoid including backticks
+    lines = [ln for ln in lines if '```' not in ln]
+    return "\n".join(lines).strip()
 
 
 def post_gitlab_comment(project_id, merge_request_iid, filename, line, suggestion):
@@ -130,7 +157,12 @@ def post_gitlab_comment(project_id, merge_request_iid, filename, line, suggestio
         "new_line": line
     }
 
-    body = "**AI Code Suggestion:**\n\n" + "```suggestion\n" + suggestion + "\n```"
+    replacement = _extract_replacement_text(suggestion)
+    # Hard cap to avoid overly large suggestions
+    if len(replacement) > 3000:
+        replacement = replacement[:3000] + "\n...TRUNCATED..."
+
+    body = "**AI Code Suggestion:**\n\n" + "```suggestion\n" + replacement + "\n```"
 
     data = {"body": body, "position": position}
 
