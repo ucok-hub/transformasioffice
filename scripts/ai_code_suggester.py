@@ -116,10 +116,16 @@ def post_gitlab_comment(project_id, merge_request_iid, filename, line, suggestio
 
     headers = {"PRIVATE-TOKEN": gitlab_token}
 
+    # Ensure all required SHAs are provided for a valid text position
+    base_sha = os.environ.get("CI_MERGE_REQUEST_DIFF_BASE_SHA") or os.environ.get("CI_MERGE_REQUEST_TARGET_BRANCH_SHA")
+    start_sha = os.environ.get("CI_MERGE_REQUEST_TARGET_BRANCH_SHA") or base_sha
+    head_sha = os.environ.get("CI_COMMIT_SHA")
+
     position = {
         "position_type": "text",
-        "base_sha": os.environ.get("CI_MERGE_REQUEST_DIFF_BASE_SHA"),
-        "head_sha": os.environ.get("CI_COMMIT_SHA"),
+        "base_sha": base_sha,
+        "start_sha": start_sha,
+        "head_sha": head_sha,
         "new_path": filename,
         "new_line": line
     }
@@ -129,6 +135,22 @@ def post_gitlab_comment(project_id, merge_request_iid, filename, line, suggestio
     data = {"body": body, "position": position}
 
     _request_with_retries(discussion_url, headers=headers, json=data)
+
+
+def _parse_checkstyle_with_recover(path: str):
+    """Parse Checkstyle XML; attempt to sanitize invalid bare ampersands and retry."""
+    try:
+        return ET.parse(path).getroot()
+    except ET.ParseError:
+        pass
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            raw = f.read()
+        sanitized = re.sub(r"&(?!lt;|gt;|amp;|quot;|apos;|#\d+;)", "&amp;", raw)
+        return ET.fromstring(sanitized)
+    except Exception as e:
+        logging.error('Failed to sanitize/parse XML report %s: %s', path, e)
+        return None
 
 
 def process_checkstyle_report(report_path):
@@ -141,11 +163,8 @@ def process_checkstyle_report(report_path):
     if os.path.getsize(report_path) == 0:
         logging.warning('Report %s is empty; skipping.', report_path)
         return
-    try:
-        tree = ET.parse(report_path)
-        root = tree.getroot()
-    except ET.ParseError as e:
-        logging.error('Failed to parse XML report %s: %s', report_path, e)
+    root = _parse_checkstyle_with_recover(report_path)
+    if root is None:
         return
 
     for file_element in root.findall('file'):

@@ -59,7 +59,7 @@ advice:go:
       echo "$CHANGED_GO"
     - |
       cd application/backend/src
-      # Try supported output flags for the installed golangci-lint, fallback to plain run
+      # Produce Checkstyle artifact for downstream AI job
       if golangci-lint --help 2>&1 | grep -q -- '--out-format'; then
         golangci-lint run --out-format=checkstyle ./... > golangci-lint-report.checkstyle || true
       elif golangci-lint --help 2>&1 | grep -q -- '--format'; then
@@ -67,13 +67,10 @@ advice:go:
       else
         golangci-lint run ./... > golangci-lint-report.checkstyle || true
       fi
-      # Only feed to reviewdog if file exists and is non-empty
-      if [ -s golangci-lint-report.checkstyle ]; then
-        cat golangci-lint-report.checkstyle | "$RD" -f=checkstyle -name="golangci-lint" \
+      # Post MR comments using native output to avoid XML parse issues
+      golangci-lint run ./... 2>&1 \
+        | "$RD" -f=golangci-lint -name="golangci-lint" \
           -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
-      else
-        echo "No golangci-lint checkstyle output; skipping reviewdog."
-      fi
     - |
       for f in $(echo "$CHANGED_GO" | sed 's#^application/backend/src/##'); do gofmt -d "$f"; done \
         | "$RD" -f=diff -name="gofmt" \
@@ -170,10 +167,8 @@ advice:frontend:
       if [ -n "$CHANGED_JS_ALL" ]; then
         REL_JS="$(echo "$CHANGED_JS_ALL" | sed 's#^'"$FE_APP_DIR"'/##')"
 
-        # Check non-blocking
-        ( cd "$FE_DIR" && npx prettier -c $REL_JS ) 2>&1 \
-        | sed 's/^/[prettier] /' \
-        | "$RD" -f=checkstyle -name="prettier (advisory)" -reporter=gitlab-mr-discussion -level=info || true
+        # Non-blocking Prettier check (log only; avoid invalid parser format)
+        ( cd "$FE_DIR" && npx prettier -c $REL_JS ) 2>&1 | sed 's/^/[prettier] /' || true
 
         # Write lalu kirim diff hanya jika ada patch
         ( cd "$FE_DIR" && npx prettier --write $REL_JS ) || true
