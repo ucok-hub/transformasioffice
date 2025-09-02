@@ -67,6 +67,66 @@ def _request_with_retries(url, headers=None, json=None, timeout=30, max_retries=
             backoff *= 2
 
 
+def _get_with_retries(url, headers=None, timeout=30, max_retries=3):
+    backoff = 1
+    for attempt in range(1, max_retries + 1):
+        try:
+            resp = requests.get(url, headers=headers, timeout=timeout)
+            if resp.status_code in (429, 502, 503, 504):
+                logging.warning("Transient GET error %s, attempt %d/%d", resp.status_code, attempt, max_retries)
+                time.sleep(backoff)
+                backoff *= 2
+                continue
+            resp.raise_for_status()
+            return resp
+        except requests.RequestException as e:
+            logging.warning("GET failed (attempt %d/%d): %s", attempt, max_retries, e)
+            if attempt == max_retries:
+                raise
+            time.sleep(backoff)
+            backoff *= 2
+
+
+def _resolve_repo_file(filename: str, hint_dirs: list) -> str | None:
+    """Try locating filename by trying as-is and under hint directories."""
+    if not filename:
+        return None
+    norm = filename.replace("\\", "/")
+    candidates = [norm]
+    for d in hint_dirs:
+        if not d:
+            continue
+        d = d.replace("\\", "/")
+        candidates.append(os.path.normpath(os.path.join(d, norm)))
+    # Also try from repo root and known monorepo prefix
+    repo_root = os.getcwd()
+    candidates.append(os.path.normpath(os.path.join(repo_root, norm)))
+    candidates.append(os.path.normpath(os.path.join(repo_root, "application", "backend", "src", norm)))
+    for c in candidates:
+        if os.path.exists(c):
+            return c
+    return None
+
+
+def _get_mr_diff_refs(project_id: str, merge_request_iid: str, token: str, server_base: str):
+    """Fetch MR diff_refs (base_sha, start_sha, head_sha) to anchor inline comments reliably."""
+    api_base = server_base.rstrip('/') + '/api/v4'
+    url = f"{api_base}/projects/{project_id}/merge_requests/{merge_request_iid}"
+    # Prefer appropriate header for CI_JOB_TOKEN; fallback to PRIVATE-TOKEN
+    headers = {}
+    ci_job_token = os.environ.get('CI_JOB_TOKEN')
+    if ci_job_token and (not os.environ.get('GITLAB_TOKEN') or token == ci_job_token):
+        headers['JOB-TOKEN'] = token
+    else:
+        headers['PRIVATE-TOKEN'] = token
+    try:
+        resp = _get_with_retries(url, headers=headers)
+        data = resp.json()
+        return (data.get('diff_refs') or {}).copy()
+    except Exception as e:
+        logging.warning('Failed to fetch diff_refs: %s', e)
+        return {}
+
 def get_openai_suggestion(code_snippet, message):
     """Gets a code suggestion from the OpenAI API (chat completions)."""
     api_key = os.environ.get('OPENAI_API_KEY')
@@ -141,14 +201,19 @@ def post_gitlab_comment(project_id, merge_request_iid, filename, line, suggestio
     api_base = server.rstrip('/') + '/api/v4'
     discussion_url = f"{api_base}/projects/{project_id}/merge_requests/{merge_request_iid}/discussions"
 
-    headers = {"PRIVATE-TOKEN": gitlab_token}
+    # Choose correct header depending on token type
+    headers = {}
+    ci_job_token = os.environ.get('CI_JOB_TOKEN')
+    if ci_job_token and (not os.environ.get('GITLAB_TOKEN') or gitlab_token == ci_job_token):
+        headers["JOB-TOKEN"] = gitlab_token
+    else:
+        headers["PRIVATE-TOKEN"] = gitlab_token
 
     # Ensure all required SHAs are provided for a valid text position
-    source_sha = os.environ.get("CI_MERGE_REQUEST_SOURCE_BRANCH_SHA") or os.environ.get("CI_COMMIT_SHA")
-    target_sha = os.environ.get("CI_MERGE_REQUEST_TARGET_BRANCH_SHA")
-    base_sha = os.environ.get("CI_MERGE_REQUEST_DIFF_BASE_SHA") or target_sha or source_sha
-    start_sha = source_sha
-    head_sha = os.environ.get("CI_COMMIT_SHA") or source_sha
+    diff_refs = _get_mr_diff_refs(project_id, merge_request_iid, gitlab_token, server)
+    base_sha = diff_refs.get('base_sha') or os.environ.get("CI_MERGE_REQUEST_DIFF_BASE_SHA")
+    start_sha = diff_refs.get('start_sha') or os.environ.get("CI_MERGE_REQUEST_SOURCE_BRANCH_SHA") or os.environ.get("CI_COMMIT_SHA")
+    head_sha = diff_refs.get('head_sha') or os.environ.get("CI_COMMIT_SHA") or start_sha
 
     position = {
         "position_type": "text",
@@ -212,6 +277,11 @@ def process_golangci_json(report_path):
         return
 
     issues = data.get('Issues') or data.get('issues') or []
+    report_dir = os.path.dirname(report_path)
+    hint_dirs = [
+        report_dir,
+        os.path.join(os.getcwd(), 'application', 'backend', 'src'),
+    ]
     for it in issues:
         pos = it.get('Pos') or it.get('pos') or {}
         filename = pos.get('Filename') or pos.get('filename')
@@ -225,29 +295,37 @@ def process_golangci_json(report_path):
         if not filename:
             continue
 
-        # Normalize path if absolute
-        if filename.startswith('/'):
+        # Resolve to a concrete path
+        resolved = filename
+        if not os.path.isabs(resolved):
+            resolved = _resolve_repo_file(filename, hint_dirs)
+        # If still unresolved and absolute, try relativizing
+        if not resolved and os.path.isabs(filename):
             rel = os.path.relpath(filename, start=os.getcwd())
             if os.path.exists(rel):
-                filename = rel
+                resolved = rel
+        if not resolved:
+            logging.warning('Could not resolve file path %s (hints: %s)', filename, hint_dirs)
+            continue
 
         try:
-            code_snippet = get_code_snippet(filename, line)
+            code_snippet = get_code_snippet(resolved, line)
         except Exception as e:
-            logging.warning('Could not read file %s: %s', filename, e)
+            logging.warning('Could not read file %s: %s', resolved, e)
             continue
 
         try:
             suggestion = get_openai_suggestion(code_snippet, message)
         except Exception as e:
-            logging.warning('OpenAI suggestion failed for %s:%s: %s', filename, line, e)
+            logging.warning('OpenAI suggestion failed for %s:%s: %s', resolved, line, e)
             continue
 
         try:
-            post_gitlab_comment(os.environ['CI_PROJECT_ID'], os.environ['CI_MERGE_REQUEST_IID'], filename, line, suggestion)
-            logging.info('Posted suggestion for %s:%s', filename, line)
+            rel_for_gitlab = os.path.relpath(resolved, start=os.getcwd())
+            post_gitlab_comment(os.environ['CI_PROJECT_ID'], os.environ['CI_MERGE_REQUEST_IID'], rel_for_gitlab, line, suggestion)
+            logging.info('Posted suggestion for %s:%s', rel_for_gitlab, line)
         except Exception as e:
-            logging.warning('Failed to post GitLab comment for %s:%s: %s', filename, line, e)
+            logging.warning('Failed to post GitLab comment for %s:%s: %s', resolved, line, e)
 
 
 def process_checkstyle_report(report_path):
