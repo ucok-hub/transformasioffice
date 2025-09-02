@@ -53,6 +53,9 @@ advice:go:
       CHANGED_GO="$(git diff --name-only "$BASE_SHA" "$CI_COMMIT_SHA" | grep -E '^application/backend/.*\.go$' || true)"
       if [ -z "$CHANGED_GO" ]; then
         echo "No Go files changed."
+        # Ensure artifact path exists so collection does not fail
+        mkdir -p application/backend/src
+        : > application/backend/src/golangci-lint-report.checkstyle
         exit 0
       fi
       echo "Changed Go files:"
@@ -76,8 +79,10 @@ advice:go:
         | "$RD" -f=diff -name="gofmt" \
           -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
   artifacts:
+    when: always
     paths:
-      - "application/backend/src/golangci-lint-report.checkstyle"
+      - application/backend/src/golangci-lint-report.checkstyle
+    expire_in: 3 days
 
 advice:frontend:
   stage: lint
@@ -160,6 +165,9 @@ advice:frontend:
         fi
       else
         echo "Skip ESLint: no files or no config."
+        # Ensure artifact path exists so collection does not fail
+        mkdir -p "$CI_PROJECT_DIR/application/frontend"
+        : > "$CI_PROJECT_DIR/application/frontend/eslint-report.checkstyle"
       fi
 
     # ==== Prettier: check + suggestions (guard diff kosong) ====
@@ -219,18 +227,21 @@ ai_code_suggester:
   variables:
     # Toggle to quickly disable AI suggestions from CI (can be overridden in project variables)
     AI_SUGGESTER_ENABLED: "true"
+    # Default OpenAI model configuration (can be overridden in project/group settings)
+    OPENAI_MODEL: "gpt-4o"
+    OPENAI_FALLBACK_MODEL: "gpt-4o-mini"
   allow_failure: true
   before_script:
     - python -m pip install --upgrade pip
   script:
-    - set -e
     - |
+      set -e
       if [ "${AI_SUGGESTER_ENABLED}" != "true" ]; then
         echo "AI suggester disabled by AI_SUGGESTER_ENABLED=${AI_SUGGESTER_ENABLED}";
-        exit 0;
+        exit 0
       fi
-    - pip install --no-cache-dir requests
-    - python scripts/ai_code_suggester.py
+      pip install --no-cache-dir requests
+      python scripts/ai_code_suggester.py
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
 

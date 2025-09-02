@@ -73,7 +73,7 @@ def get_openai_suggestion(code_snippet, message):
     if not api_key:
         raise EnvironmentError('OPENAI_API_KEY not set in environment')
 
-    primary_model = os.environ.get('OPENAI_MODEL', 'gpt-5')
+    primary_model = os.environ.get('OPENAI_MODEL', 'gpt-4o')
     fallback_model = os.environ.get('OPENAI_FALLBACK_MODEL', 'gpt-4o-mini')
     api_base = os.environ.get('OPENAI_API_BASE', 'https://api.openai.com')
 
@@ -144,9 +144,11 @@ def post_gitlab_comment(project_id, merge_request_iid, filename, line, suggestio
     headers = {"PRIVATE-TOKEN": gitlab_token}
 
     # Ensure all required SHAs are provided for a valid text position
-    base_sha = os.environ.get("CI_MERGE_REQUEST_DIFF_BASE_SHA") or os.environ.get("CI_MERGE_REQUEST_TARGET_BRANCH_SHA")
-    start_sha = os.environ.get("CI_MERGE_REQUEST_TARGET_BRANCH_SHA") or base_sha
-    head_sha = os.environ.get("CI_COMMIT_SHA")
+    source_sha = os.environ.get("CI_MERGE_REQUEST_SOURCE_BRANCH_SHA") or os.environ.get("CI_COMMIT_SHA")
+    target_sha = os.environ.get("CI_MERGE_REQUEST_TARGET_BRANCH_SHA")
+    base_sha = os.environ.get("CI_MERGE_REQUEST_DIFF_BASE_SHA") or target_sha or source_sha
+    start_sha = source_sha
+    head_sha = os.environ.get("CI_COMMIT_SHA") or source_sha
 
     position = {
         "position_type": "text",
@@ -166,7 +168,16 @@ def post_gitlab_comment(project_id, merge_request_iid, filename, line, suggestio
 
     data = {"body": body, "position": position}
 
-    _request_with_retries(discussion_url, headers=headers, json=data)
+    try:
+        _request_with_retries(discussion_url, headers=headers, json=data)
+        return
+    except Exception as e:
+        # Fallback: post a general discussion (non-inline) so the suggestion is still visible
+        logging.warning('Inline comment failed for %s:%s: %s, posting general note instead', filename, line, e)
+        general = {
+            "body": f"**AI Code Suggestion (could not anchor to diff at {filename}:{line}):**\n\n```suggestion\n{replacement}\n```"
+        }
+        _request_with_retries(discussion_url, headers=headers, json=general)
 
 
 def _parse_checkstyle_with_recover(path: str):
@@ -178,7 +189,12 @@ def _parse_checkstyle_with_recover(path: str):
     try:
         with open(path, "r", encoding="utf-8", errors="ignore") as f:
             raw = f.read()
+        # Remove leading BOM and any non-XML preamble before the first tag
+        raw = raw.lstrip('\ufeff')
         sanitized = re.sub(r"&(?!lt;|gt;|amp;|quot;|apos;|#\d+;)", "&amp;", raw)
+        first_tag = sanitized.find('<')
+        if first_tag > 0:
+            sanitized = sanitized[first_tag:]
         return ET.fromstring(sanitized)
     except Exception as e:
         logging.error('Failed to sanitize/parse XML report %s: %s', path, e)
