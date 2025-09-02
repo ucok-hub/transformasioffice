@@ -55,21 +55,15 @@ advice:go:
         echo "No Go files changed."
         # Ensure artifact path exists so collection does not fail
         mkdir -p application/backend/src
-        : > application/backend/src/golangci-lint-report.checkstyle
+        : > application/backend/src/golangci-lint-report.json
         exit 0
       fi
       echo "Changed Go files:"
       echo "$CHANGED_GO"
     - |
       cd application/backend/src
-      # Produce Checkstyle artifact for downstream AI job
-      if golangci-lint --help 2>&1 | grep -q -- '--out-format'; then
-        golangci-lint run --out-format=checkstyle ./... > golangci-lint-report.checkstyle || true
-      elif golangci-lint --help 2>&1 | grep -q -- '--format'; then
-        golangci-lint run --format=checkstyle ./... > golangci-lint-report.checkstyle || true
-      else
-        golangci-lint run ./... > golangci-lint-report.checkstyle || true
-      fi
+      # Produce JSON artifact for downstream AI job (more robust than XML)
+      golangci-lint run --out-format=json ./... > golangci-lint-report.json || true
       # Post MR comments using native output to avoid XML parse issues
       golangci-lint run ./... 2>&1 \
         | "$RD" -f=golangci-lint -name="golangci-lint" \
@@ -81,7 +75,7 @@ advice:go:
   artifacts:
     when: always
     paths:
-      - application/backend/src/golangci-lint-report.checkstyle
+      - "application/backend/src/golangci-lint-report.json"
     expire_in: 3 days
 
 advice:frontend:

@@ -133,9 +133,9 @@ def _extract_replacement_text(s: str) -> str:
 
 def post_gitlab_comment(project_id, merge_request_iid, filename, line, suggestion):
     """Posts a comment to a GitLab merge request using the CI server URL when available."""
-    gitlab_token = os.environ.get('GITLAB_TOKEN')
+    gitlab_token = os.environ.get('GITLAB_TOKEN') or os.environ.get('CI_JOB_TOKEN')
     if not gitlab_token:
-        raise EnvironmentError('GITLAB_TOKEN not set in environment')
+        raise EnvironmentError('GITLAB_TOKEN or CI_JOB_TOKEN not set in environment')
 
     server = os.environ.get('CI_SERVER_URL', os.environ.get('GITLAB_API_URL', 'https://gitlab.com'))
     api_base = server.rstrip('/') + '/api/v4'
@@ -201,6 +201,55 @@ def _parse_checkstyle_with_recover(path: str):
         return None
 
 
+def process_golangci_json(report_path):
+    """Process golangci-lint JSON and post suggestions."""
+    logging.info('Processing golangci-lint JSON: %s', report_path)
+    try:
+        with open(report_path, 'r', encoding='utf-8', errors='ignore') as f:
+            data = json.load(f)
+    except Exception as e:
+        logging.error('Failed to read/parse JSON %s: %s', report_path, e)
+        return
+
+    issues = data.get('Issues') or data.get('issues') or []
+    for it in issues:
+        pos = it.get('Pos') or it.get('pos') or {}
+        filename = pos.get('Filename') or pos.get('filename')
+        line = pos.get('Line') or pos.get('line') or 1
+        message = it.get('Text') or it.get('text') or ''
+        try:
+            line = int(line)
+        except Exception:
+            line = 1
+
+        if not filename:
+            continue
+
+        # Normalize path if absolute
+        if filename.startswith('/'):
+            rel = os.path.relpath(filename, start=os.getcwd())
+            if os.path.exists(rel):
+                filename = rel
+
+        try:
+            code_snippet = get_code_snippet(filename, line)
+        except Exception as e:
+            logging.warning('Could not read file %s: %s', filename, e)
+            continue
+
+        try:
+            suggestion = get_openai_suggestion(code_snippet, message)
+        except Exception as e:
+            logging.warning('OpenAI suggestion failed for %s:%s: %s', filename, line, e)
+            continue
+
+        try:
+            post_gitlab_comment(os.environ['CI_PROJECT_ID'], os.environ['CI_MERGE_REQUEST_IID'], filename, line, suggestion)
+            logging.info('Posted suggestion for %s:%s', filename, line)
+        except Exception as e:
+            logging.warning('Failed to post GitLab comment for %s:%s: %s', filename, line, e)
+
+
 def process_checkstyle_report(report_path):
     """Processes a checkstyle report and posts suggestions."""
     logging.info('Processing report: %s', report_path)
@@ -250,10 +299,9 @@ def process_checkstyle_report(report_path):
 
 
 if __name__ == "__main__":
-    # The CI writes lint reports in different locations; check both common paths.
+    # The CI writes lint reports; consume Go JSON (robust) and ESLint Checkstyle.
     candidates = [
-        "application/backend/src/golangci-lint-report.checkstyle",
-        "application/backend/golangci-lint-report.checkstyle",
+        "application/backend/src/golangci-lint-report.json",
         "application/frontend/eslint-report.checkstyle",
     ]
     found = False
@@ -261,7 +309,10 @@ if __name__ == "__main__":
         if os.path.exists(p):
             found = True
             try:
-                process_checkstyle_report(p)
+                if p.endswith('.json'):
+                    process_golangci_json(p)
+                else:
+                    process_checkstyle_report(p)
             except Exception as e:
                 logging.error('Error processing report %s: %s', p, e)
     if not found:
