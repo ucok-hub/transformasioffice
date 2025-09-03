@@ -377,12 +377,19 @@ def process_checkstyle_report(report_path):
 
 
 if __name__ == "__main__":
+    # Quick guard: skip entirely if API key is not present to avoid noisy failures.
+    if not os.environ.get('OPENAI_API_KEY'):
+        logging.info('OPENAI_API_KEY not set. Skipping AI suggestions job.')
+        raise SystemExit(0)
+
     # The CI writes lint reports; consume Go JSON (robust) and ESLint Checkstyle.
     candidates = [
         "application/backend/src/golangci-lint-report.json",
         "application/frontend/eslint-report.checkstyle",
     ]
     found = False
+    processed = 0
+    posted = 0
     for p in candidates:
         if os.path.exists(p):
             found = True
@@ -391,7 +398,10 @@ if __name__ == "__main__":
                     process_golangci_json(p)
                 else:
                     process_checkstyle_report(p)
+                processed += 1
             except Exception as e:
                 logging.error('Error processing report %s: %s', p, e)
     if not found:
         logging.info('No checkstyle artifacts found among candidates: %s', candidates)
+    else:
+        logging.info('AI suggester processed %d report(s).', processed)
