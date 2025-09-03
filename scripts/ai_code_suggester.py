@@ -3,6 +3,7 @@ import re
 import time
 import json
 import logging
+from typing import Optional
 import requests
 import xml.etree.ElementTree as ET
 
@@ -87,7 +88,7 @@ def _get_with_retries(url, headers=None, timeout=30, max_retries=3):
             backoff *= 2
 
 
-def _resolve_repo_file(filename: str, hint_dirs: list) -> str | None:
+def _resolve_repo_file(filename: str, hint_dirs: list) -> Optional[str]:
     """Try locating filename by trying as-is and under hint directories."""
     if not filename:
         return None

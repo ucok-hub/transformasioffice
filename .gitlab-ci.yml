@@ -66,12 +66,12 @@ advice:go:
       fi
       echo "Changed Go files:"; echo "$CHANGED_GO"
 
-      # Produce JSON artifact for AI suggester
-      golangci-lint run --out-format=json ./application/backend/src/... > application/backend/src/golangci-lint-report.json || true
+      # Produce JSON artifact for AI suggester (run inside module dir)
+      ( cd application/backend/src && golangci-lint run --out-format=json ./... > golangci-lint-report.json ) || true
 
       # Post MR comments via reviewdog if token available
       if [ -n "$REVIEWDOG_GITLAB_API_TOKEN" ]; then
-        golangci-lint run ./application/backend/src/... 2>&1 \
+        ( cd application/backend/src && golangci-lint run ./... ) 2>&1 \
           | "$RD" -f=golangci-lint -name="golangci-lint" -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
 
         # gofmt diffs anchored to repo paths
@@ -138,10 +138,12 @@ advice:frontend:
     # ==== Install deps ====
     - |
       if [ -f "$FE_DIR/package-lock.json" ]; then
-        npm ci --prefix "$FE_DIR" --ignore-scripts
+        npm ci --prefix "$FE_DIR" --ignore-scripts || npm ci --prefix "$FE_DIR" --ignore-scripts --network-timeout=600000 || true
       else
-        npm i --prefix "$FE_DIR" --ignore-scripts --legacy-peer-deps --no-audit
+        npm i --prefix "$FE_DIR" --ignore-scripts --legacy-peer-deps --no-audit || npm i --prefix "$FE_DIR" --ignore-scripts --legacy-peer-deps --no-audit --network-timeout=600000 || true
       fi
+      # Always ensure ESLint artifact path exists even if npm failed
+      mkdir -p "$CI_PROJECT_DIR/application/frontend"; : > "$CI_PROJECT_DIR/application/frontend/eslint-report.checkstyle"
 
     # ==== Detect ESLint config ====
     - |
