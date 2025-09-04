@@ -41,7 +41,7 @@ advice:go:
     - |
       export REVIEWDOG_GITLAB_API_TOKEN="${GITLAB_TOKEN:-$CI_JOB_TOKEN}"
       export REVIEWDOG_GITLAB_API="${CI_SERVER_URL%/}/api/v4"
-  export REVIEWDOG_DEBUG=true
+      export REVIEWDOG_DEBUG=true
       export RD="$CI_PROJECT_DIR/bin/reviewdog"
       if [ -z "$REVIEWDOG_GITLAB_API_TOKEN" ]; then
         echo "[reviewdog] WARNING: Neither GITLAB_TOKEN nor CI_JOB_TOKEN is set. Reviewdog MR comments will be skipped.";
@@ -103,7 +103,7 @@ advice:frontend:
     - |
       export REVIEWDOG_GITLAB_API_TOKEN="${GITLAB_TOKEN:-$CI_JOB_TOKEN}"
       export REVIEWDOG_GITLAB_API="${CI_SERVER_URL%/}/api/v4"
-  export REVIEWDOG_DEBUG=true
+      export REVIEWDOG_DEBUG=true
       export RD="$CI_PROJECT_DIR/bin/reviewdog"
   script:
     - set -e
