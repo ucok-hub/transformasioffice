@@ -128,6 +128,30 @@ def _get_mr_diff_refs(project_id: str, merge_request_iid: str, token: str, serve
         logging.warning('Failed to fetch diff_refs: %s', e)
         return {}
 
+def _get_mr_changed_paths(project_id: str, merge_request_iid: str, token: str, server_base: str) -> set:
+    """Return a set of repo-relative paths changed in this MR (new_path preferred)."""
+    api_base = server_base.rstrip('/') + '/api/v4'
+    url = f"{api_base}/projects/{project_id}/merge_requests/{merge_request_iid}/changes"
+    headers = {}
+    ci_job_token = os.environ.get('CI_JOB_TOKEN')
+    if ci_job_token and (not os.environ.get('GITLAB_TOKEN') or token == ci_job_token):
+        headers['JOB-TOKEN'] = token
+    else:
+        headers['PRIVATE-TOKEN'] = token
+    try:
+        resp = _get_with_retries(url, headers=headers)
+        data = resp.json() or {}
+        changes = data.get('changes') or []
+        paths = set()
+        for ch in changes:
+            p = ch.get('new_path') or ch.get('old_path')
+            if p:
+                paths.add(p)
+        return paths
+    except Exception as e:
+        logging.warning('Failed to fetch MR changes: %s', e)
+        return set()
+
 def get_openai_suggestion(code_snippet, message):
     """Gets a code suggestion from the OpenAI API (chat completions)."""
     api_key = os.environ.get('OPENAI_API_KEY')
@@ -267,7 +291,7 @@ def _parse_checkstyle_with_recover(path: str):
         return None
 
 
-def process_golangci_json(report_path):
+def process_golangci_json(report_path, changed_paths: Optional[set] = None):
     """Process golangci-lint JSON and post suggestions."""
     logging.info('Processing golangci-lint JSON: %s', report_path)
     try:
@@ -323,13 +347,16 @@ def process_golangci_json(report_path):
 
         try:
             rel_for_gitlab = os.path.relpath(resolved, start=os.getcwd())
-            post_gitlab_comment(os.environ['CI_PROJECT_ID'], os.environ['CI_MERGE_REQUEST_IID'], rel_for_gitlab, line, suggestion)
-            logging.info('Posted suggestion for %s:%s', rel_for_gitlab, line)
+            if changed_paths and rel_for_gitlab not in changed_paths:
+                logging.info('Skip (not in MR diff): %s', rel_for_gitlab)
+            else:
+                post_gitlab_comment(os.environ['CI_PROJECT_ID'], os.environ['CI_MERGE_REQUEST_IID'], rel_for_gitlab, line, suggestion)
+                logging.info('Posted suggestion for %s:%s', rel_for_gitlab, line)
         except Exception as e:
             logging.warning('Failed to post GitLab comment for %s:%s: %s', resolved, line, e)
 
 
-def process_checkstyle_report(report_path):
+def process_checkstyle_report(report_path, changed_paths: Optional[set] = None):
     """Processes a checkstyle report and posts suggestions."""
     logging.info('Processing report: %s', report_path)
     if not os.path.exists(report_path):
@@ -371,8 +398,11 @@ def process_checkstyle_report(report_path):
                 continue
 
             try:
-                post_gitlab_comment(os.environ['CI_PROJECT_ID'], os.environ['CI_MERGE_REQUEST_IID'], filename, line, suggestion)
-                logging.info('Posted suggestion for %s:%s', filename, line)
+                if changed_paths and filename not in changed_paths:
+                    logging.info('Skip (not in MR diff): %s', filename)
+                else:
+                    post_gitlab_comment(os.environ['CI_PROJECT_ID'], os.environ['CI_MERGE_REQUEST_IID'], filename, line, suggestion)
+                    logging.info('Posted suggestion for %s:%s', filename, line)
             except Exception as e:
                 logging.warning('Failed to post GitLab comment for %s:%s: %s', filename, line, e)
 
@@ -391,14 +421,27 @@ if __name__ == "__main__":
     found = False
     processed = 0
     posted = 0
+    # Gather MR change set to prefer inline-anchorable suggestions
+    changed_paths = set()
+    try:
+        proj = os.environ.get('CI_PROJECT_ID')
+        mr = os.environ.get('CI_MERGE_REQUEST_IID')
+        server = os.environ.get('CI_SERVER_URL', os.environ.get('GITLAB_API_URL', 'https://gitlab.com'))
+        tok = os.environ.get('GITLAB_TOKEN') or os.environ.get('CI_JOB_TOKEN')
+        if proj and mr and tok:
+            changed_paths = _get_mr_changed_paths(proj, mr, tok, server)
+            if changed_paths:
+                logging.info('Loaded %d changed path(s) from MR.', len(changed_paths))
+    except Exception as e:
+        logging.warning('Unable to load MR changes: %s', e)
     for p in candidates:
         if os.path.exists(p):
             found = True
             try:
                 if p.endswith('.json'):
-                    process_golangci_json(p)
+                    process_golangci_json(p, changed_paths)
                 else:
-                    process_checkstyle_report(p)
+                    process_checkstyle_report(p, changed_paths)
                 processed += 1
             except Exception as e:
                 logging.error('Error processing report %s: %s', p, e)
