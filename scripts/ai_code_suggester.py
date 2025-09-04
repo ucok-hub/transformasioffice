@@ -116,7 +116,7 @@ def _get_mr_diff_refs(project_id: str, merge_request_iid: str, token: str, serve
     # Prefer appropriate header for CI_JOB_TOKEN; fallback to PRIVATE-TOKEN
     headers = {}
     ci_job_token = os.environ.get('CI_JOB_TOKEN')
-    if ci_job_token and (not os.environ.get('GITLAB_TOKEN') or token == ci_job_token):
+    if token and ci_job_token and token == ci_job_token:
         headers['JOB-TOKEN'] = token
     else:
         headers['PRIVATE-TOKEN'] = token
@@ -134,7 +134,7 @@ def _get_mr_changed_paths(project_id: str, merge_request_iid: str, token: str, s
     url = f"{api_base}/projects/{project_id}/merge_requests/{merge_request_iid}/changes"
     headers = {}
     ci_job_token = os.environ.get('CI_JOB_TOKEN')
-    if ci_job_token and (not os.environ.get('GITLAB_TOKEN') or token == ci_job_token):
+    if token and ci_job_token and token == ci_job_token:
         headers['JOB-TOKEN'] = token
     else:
         headers['PRIVATE-TOKEN'] = token
@@ -218,7 +218,7 @@ def _extract_replacement_text(s: str) -> str:
 
 def post_gitlab_comment(project_id, merge_request_iid, filename, line, suggestion):
     """Posts a comment to a GitLab merge request using the CI server URL when available."""
-    gitlab_token = os.environ.get('GITLAB_TOKEN') or os.environ.get('CI_JOB_TOKEN')
+    gitlab_token = os.environ.get('AI_GITLAB_TOKEN') or os.environ.get('GITLAB_TOKEN') or os.environ.get('CI_JOB_TOKEN')
     if not gitlab_token:
         raise EnvironmentError('GITLAB_TOKEN or CI_JOB_TOKEN not set in environment')
 
@@ -229,7 +229,7 @@ def post_gitlab_comment(project_id, merge_request_iid, filename, line, suggestio
     # Choose correct header depending on token type
     headers = {}
     ci_job_token = os.environ.get('CI_JOB_TOKEN')
-    if ci_job_token and (not os.environ.get('GITLAB_TOKEN') or gitlab_token == ci_job_token):
+    if gitlab_token and ci_job_token and gitlab_token == ci_job_token:
         headers["JOB-TOKEN"] = gitlab_token
     else:
         headers["PRIVATE-TOKEN"] = gitlab_token
@@ -427,7 +427,7 @@ if __name__ == "__main__":
         proj = os.environ.get('CI_PROJECT_ID')
         mr = os.environ.get('CI_MERGE_REQUEST_IID')
         server = os.environ.get('CI_SERVER_URL', os.environ.get('GITLAB_API_URL', 'https://gitlab.com'))
-        tok = os.environ.get('GITLAB_TOKEN') or os.environ.get('CI_JOB_TOKEN')
+        tok = os.environ.get('AI_GITLAB_TOKEN') or os.environ.get('GITLAB_TOKEN') or os.environ.get('CI_JOB_TOKEN')
         if proj and mr and tok:
             changed_paths = _get_mr_changed_paths(proj, mr, tok, server)
             if changed_paths:

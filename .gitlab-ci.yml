@@ -39,7 +39,7 @@ advice:go:
     - golangci-lint --version
     - curl -sfL https://raw.githubusercontent.com/reviewdog/reviewdog/master/install.sh | sh -s -- -b ./bin v${REVIEWDOG_VERSION}
     - |
-      export REVIEWDOG_GITLAB_API_TOKEN="${GITLAB_TOKEN:-$CI_JOB_TOKEN}"
+      export REVIEWDOG_GITLAB_API_TOKEN="${REVIEWDOG_TOKEN:-${GITLAB_TOKEN:-$CI_JOB_TOKEN}}"
       export REVIEWDOG_GITLAB_API="${CI_SERVER_URL%/}/api/v4"
       export REVIEWDOG_DEBUG=true
       export RD="$CI_PROJECT_DIR/bin/reviewdog"
@@ -101,7 +101,7 @@ advice:frontend:
     # install reviewdog
     - curl -sfL https://raw.githubusercontent.com/reviewdog/reviewdog/master/install.sh | sh -s -- -b ./bin ${REVIEWDOG_VERSION:+v$REVIEWDOG_VERSION}
     - |
-      export REVIEWDOG_GITLAB_API_TOKEN="${GITLAB_TOKEN:-$CI_JOB_TOKEN}"
+      export REVIEWDOG_GITLAB_API_TOKEN="${REVIEWDOG_TOKEN:-${GITLAB_TOKEN:-$CI_JOB_TOKEN}}"
       export REVIEWDOG_GITLAB_API="${CI_SERVER_URL%/}/api/v4"
       export REVIEWDOG_DEBUG=true
       export RD="$CI_PROJECT_DIR/bin/reviewdog"
