@@ -152,6 +152,69 @@ def _get_mr_changed_paths(project_id: str, merge_request_iid: str, token: str, s
         logging.warning('Failed to fetch MR changes: %s', e)
         return set()
 
+
+def _parse_unidiff_changed_lines(diff_text: str) -> set:
+    """Parse GitLab unidiff and return set of line numbers on the new side that changed.
+    We collect lines marked with '+' and their positions based on @@ -a,b +c,d @@ hunks.
+    Context (' '), removed ('-') lines are ignored. New file header markers are skipped.
+    """
+    changed = set()
+    if not diff_text:
+        return changed
+    hunk_new_line = None
+    for raw_line in diff_text.splitlines():
+        if raw_line.startswith('@@'):
+            # Example: @@ -23,7 +23,9 @@
+            m = re.search(r"\+([0-9]+)(?:,([0-9]+))?", raw_line)
+            if m:
+                try:
+                    hunk_new_line = int(m.group(1))
+                except Exception:
+                    hunk_new_line = None
+            else:
+                hunk_new_line = None
+            continue
+        if hunk_new_line is None:
+            continue
+        if raw_line.startswith(' '):
+            hunk_new_line += 1
+            continue
+        if raw_line.startswith('-'):
+            # removed from old; does not advance new line
+            continue
+        if raw_line.startswith('+'):
+            changed.add(hunk_new_line)
+            hunk_new_line += 1
+            continue
+        # For safety, advance on unknown text
+        hunk_new_line += 1
+    return changed
+
+
+def _get_mr_changed_line_map(project_id: str, merge_request_iid: str, token: str, server_base: str) -> dict:
+    """Return mapping: new_path -> set of changed new_line numbers for this MR."""
+    api_base = server_base.rstrip('/') + '/api/v4'
+    url = f"{api_base}/projects/{project_id}/merge_requests/{merge_request_iid}/changes"
+    headers = {}
+    ci_job_token = os.environ.get('CI_JOB_TOKEN')
+    if token and ci_job_token and token == ci_job_token:
+        headers['JOB-TOKEN'] = token
+    else:
+        headers['PRIVATE-TOKEN'] = token
+    result = {}
+    try:
+        resp = _get_with_retries(url, headers=headers)
+        data = resp.json() or {}
+        changes = data.get('changes') or []
+        for ch in changes:
+            new_path = ch.get('new_path') or ch.get('old_path')
+            diff_txt = ch.get('diff') or ''
+            if new_path:
+                result[new_path] = _parse_unidiff_changed_lines(diff_txt)
+    except Exception as e:
+        logging.warning('Failed to fetch/parse MR changed lines: %s', e)
+    return result
+
 def get_openai_suggestion(code_snippet, message):
     """Gets a code suggestion from the OpenAI API (chat completions)."""
     api_key = os.environ.get('OPENAI_API_KEY')
@@ -270,6 +333,27 @@ def post_gitlab_comment(project_id, merge_request_iid, filename, line, suggestio
         _request_with_retries(discussion_url, headers=headers, json=general)
 
 
+def post_gitlab_general_comment(project_id, merge_request_iid, filename, line, suggestion):
+    """Always post a general (non-inline) MR note with the suggestion."""
+    gitlab_token = os.environ.get('AI_GITLAB_TOKEN') or os.environ.get('GITLAB_TOKEN') or os.environ.get('CI_JOB_TOKEN')
+    if not gitlab_token:
+        raise EnvironmentError('GITLAB_TOKEN or CI_JOB_TOKEN not set in environment')
+    server = os.environ.get('CI_SERVER_URL', os.environ.get('GITLAB_API_URL', 'https://gitlab.com'))
+    api_base = server.rstrip('/') + '/api/v4'
+    discussion_url = f"{api_base}/projects/{project_id}/merge_requests/{merge_request_iid}/discussions"
+    headers = {}
+    ci_job_token = os.environ.get('CI_JOB_TOKEN')
+    if gitlab_token and ci_job_token and gitlab_token == ci_job_token:
+        headers["JOB-TOKEN"] = gitlab_token
+    else:
+        headers["PRIVATE-TOKEN"] = gitlab_token
+    replacement = _extract_replacement_text(suggestion)
+    if len(replacement) > 3000:
+        replacement = replacement[:3000] + "\n...TRUNCATED..."
+    body = f"**AI Code Suggestion (outside diff at {filename}:{line}):**\n\n```suggestion\n{replacement}\n```"
+    _request_with_retries(discussion_url, headers=headers, json={"body": body})
+
+
 def _parse_checkstyle_with_recover(path: str):
     """Parse Checkstyle XML; attempt to sanitize invalid bare ampersands and retry."""
     try:
@@ -291,7 +375,7 @@ def _parse_checkstyle_with_recover(path: str):
         return None
 
 
-def process_golangci_json(report_path, changed_paths: Optional[set] = None):
+def process_golangci_json(report_path, changed_paths: Optional[set] = None, changed_line_map: Optional[dict] = None):
     """Process golangci-lint JSON and post suggestions."""
     logging.info('Processing golangci-lint JSON: %s', report_path)
     try:
@@ -347,16 +431,21 @@ def process_golangci_json(report_path, changed_paths: Optional[set] = None):
 
         try:
             rel_for_gitlab = os.path.relpath(resolved, start=os.getcwd())
+            # Only inline when the exact file is in MR and the line is part of the diff
             if changed_paths and rel_for_gitlab not in changed_paths:
                 logging.info('Skip (not in MR diff): %s', rel_for_gitlab)
             else:
-                post_gitlab_comment(os.environ['CI_PROJECT_ID'], os.environ['CI_MERGE_REQUEST_IID'], rel_for_gitlab, line, suggestion)
+                lines = (changed_line_map or {}).get(rel_for_gitlab)
+                if lines and line in lines:
+                    post_gitlab_comment(os.environ['CI_PROJECT_ID'], os.environ['CI_MERGE_REQUEST_IID'], rel_for_gitlab, line, suggestion)
+                else:
+                    post_gitlab_general_comment(os.environ['CI_PROJECT_ID'], os.environ['CI_MERGE_REQUEST_IID'], rel_for_gitlab, line, suggestion)
                 logging.info('Posted suggestion for %s:%s', rel_for_gitlab, line)
         except Exception as e:
             logging.warning('Failed to post GitLab comment for %s:%s: %s', resolved, line, e)
 
 
-def process_checkstyle_report(report_path, changed_paths: Optional[set] = None):
+def process_checkstyle_report(report_path, changed_paths: Optional[set] = None, changed_line_map: Optional[dict] = None):
     """Processes a checkstyle report and posts suggestions."""
     logging.info('Processing report: %s', report_path)
     if not os.path.exists(report_path):
@@ -401,7 +490,11 @@ def process_checkstyle_report(report_path, changed_paths: Optional[set] = None):
                 if changed_paths and filename not in changed_paths:
                     logging.info('Skip (not in MR diff): %s', filename)
                 else:
-                    post_gitlab_comment(os.environ['CI_PROJECT_ID'], os.environ['CI_MERGE_REQUEST_IID'], filename, line, suggestion)
+                    lines = (changed_line_map or {}).get(filename)
+                    if lines and line in lines:
+                        post_gitlab_comment(os.environ['CI_PROJECT_ID'], os.environ['CI_MERGE_REQUEST_IID'], filename, line, suggestion)
+                    else:
+                        post_gitlab_general_comment(os.environ['CI_PROJECT_ID'], os.environ['CI_MERGE_REQUEST_IID'], filename, line, suggestion)
                     logging.info('Posted suggestion for %s:%s', filename, line)
             except Exception as e:
                 logging.warning('Failed to post GitLab comment for %s:%s: %s', filename, line, e)
@@ -430,18 +523,22 @@ if __name__ == "__main__":
         tok = os.environ.get('AI_GITLAB_TOKEN') or os.environ.get('GITLAB_TOKEN') or os.environ.get('CI_JOB_TOKEN')
         if proj and mr and tok:
             changed_paths = _get_mr_changed_paths(proj, mr, tok, server)
+            changed_line_map = _get_mr_changed_line_map(proj, mr, tok, server)
             if changed_paths:
                 logging.info('Loaded %d changed path(s) from MR.', len(changed_paths))
+            if changed_line_map:
+                logging.info('Loaded changed line information for %d file(s).', len(changed_line_map))
     except Exception as e:
         logging.warning('Unable to load MR changes: %s', e)
+        changed_line_map = {}
     for p in candidates:
         if os.path.exists(p):
             found = True
             try:
                 if p.endswith('.json'):
-                    process_golangci_json(p, changed_paths)
+                    process_golangci_json(p, changed_paths, changed_line_map)
                 else:
-                    process_checkstyle_report(p, changed_paths)
+                    process_checkstyle_report(p, changed_paths, changed_line_map)
                 processed += 1
             except Exception as e:
                 logging.error('Error processing report %s: %s', p, e)
