@@ -1,7 +1,9 @@
 # ====== Pipelines WIKA (FULL) + Advisory Checks (MR-only, non-blocking) + SonarQube ======
 
 stages:
-  - lint
+  - advice:go
+  - advice:frontend
+  - ai_code_suggester
   - build-db
   - deploy-db
   - build-be
@@ -27,7 +29,7 @@ variables:
 # ================================
 
 advice:go:
-  stage: lint
+  stage: advice:go
   image: golangci/golangci-lint:v1.54.2
   tags:
     - trans-office-dev
@@ -88,7 +90,7 @@ advice:go:
     expire_in: 3 days
 
 advice:frontend:
-  stage: lint
+  stage: advice:frontend
   image: node:20-alpine
   tags: [trans-office-dev]
   rules:
@@ -231,7 +233,7 @@ advice:frontend:
     expire_in: 3 days
 
 ai_code_suggester:
-  stage: lint
+  stage: ai_code_suggester
   image: python:3.9-slim
   tags:
     - trans-office-dev
@@ -259,8 +261,9 @@ ai_code_suggester:
       fi
       pip install --no-cache-dir requests
       python scripts/ai_code_suggester.py
+  # Temporarily disabled to focus on reviewdog output
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - when: never
 
 # (Opsional) Level-3 secrets scan, aktifkan nanti:
 # advice:secrets:
