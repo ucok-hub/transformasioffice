@@ -91,6 +91,17 @@ func (pc *PengajuanController) CreatePengajuan(ctx *gin.Context) {
 		return
 	}
 
+	// result := pc.DB.Create(&newPengajuan)
+	// if result.Error != nil {
+	// 	if strings.Contains(result.Error.Error(), "duplicate key") {
+	// 		utils.ResponseJson(ctx, http.StatusConflict, false, "Pengajuan with that title already exists", 0, nil, http.StatusConflict, result.Error.Error())
+	// 		return
+	// 	}
+
+	// 	utils.ResponseJson(ctx, http.StatusBadGateway, false, "Error", 0, nil, http.StatusBadGateway, result.Error.Error())
+	// 	return
+	// }
+
 	pc.DB.Create(&models.LogAction{
 		Module:    "Pengajuan",
 		Action:    "CREATE",
