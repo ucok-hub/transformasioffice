@@ -22,6 +22,9 @@ variables:
   GIT_DEPTH: "0"
   # Versi reviewdog (komentar otomatis ke MR)
   REVIEWDOG_VERSION: "0.20.3"
+  # Temporary: force reviewdog to comment even when lines aren't in MR hunks
+  # Set back to "diff_context" or "added" after debugging
+  REVIEWDOG_FILTER_MODE: "nofilter"
   # Cache analisis (removed SonarQube specifics)
 
 # ================================
@@ -75,11 +78,11 @@ advice:go:
       # Post MR comments via reviewdog if token available
       if [ -n "$REVIEWDOG_GITLAB_API_TOKEN" ]; then
         ( cd application/backend/src && golangci-lint run --path-prefix application/backend/src ./... ) 2>&1 \
-          | "$RD" -tee -f=golangci-lint -name="golangci-lint" -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
+          | "$RD" -tee -f=golangci-lint -name="golangci-lint" -reporter=gitlab-mr-discussion -filter-mode=${REVIEWDOG_FILTER_MODE} -fail-on-error=false || true
 
         # gofmt diffs anchored to repo paths
         for f in $CHANGED_GO; do gofmt -d "$f"; done \
-          | "$RD" -f=diff -f.diff.strip=0 -name="gofmt" -reporter=gitlab-mr-discussion -filter-mode=diff_context -fail-on-error=false || true
+          | "$RD" -f=diff -f.diff.strip=0 -name="gofmt" -reporter=gitlab-mr-discussion -filter-mode=${REVIEWDOG_FILTER_MODE} -fail-on-error=false || true
       else
         echo "[reviewdog] Skipping comments: token missing.";
       fi
@@ -99,7 +102,7 @@ advice:frontend:
   variables:
     FE_APP_DIR: "application/frontend"
   before_script:
-    - apk add --no-cache git curl
+    - apk add --no-cache git curl jq sed
     # install reviewdog
     - curl -sfL https://raw.githubusercontent.com/reviewdog/reviewdog/master/install.sh | sh -s -- -b ./bin ${REVIEWDOG_VERSION:+v$REVIEWDOG_VERSION}
     - |
@@ -164,7 +167,8 @@ advice:frontend:
         # Run ESLint from the frontend directory so plugins resolve against local node_modules
         if [ -n "$REVIEWDOG_GITLAB_API_TOKEN" ]; then
           ( cd "$FE_DIR" && npx eslint -c "$ESLINT_RC" -f unix --no-error-on-unmatched-pattern $REL_JS ) || true \
-            | ( cd "$FE_DIR" && "$RD" -tee -f=eslint -name="eslint (advisory)" -reporter=gitlab-mr-discussion -filter-mode=diff_context -level=warning ) || true
+            | sed -E 's#^([^/][^:]*):([0-9]+:[0-9]+:)#application/frontend/\1:\2#' \
+            | ( cd "$CI_PROJECT_DIR" && "$RD" -tee -f=eslint -name="eslint (advisory)" -reporter=gitlab-mr-discussion -filter-mode=${REVIEWDOG_FILTER_MODE} -level=warning ) || true
         else
           echo "[reviewdog] Skipping ESLint comments: token missing.";
           ( cd "$FE_DIR" && npx eslint -c "$ESLINT_RC" -f unix --no-error-on-unmatched-pattern $REL_JS ) || true > /dev/null
@@ -199,7 +203,7 @@ advice:frontend:
         if [ -s /tmp/prettier.patch ]; then
           if [ -n "$REVIEWDOG_GITLAB_API_TOKEN" ]; then
             cat /tmp/prettier.patch \
-            | "$RD" -f=diff -name="prettier (suggestions)" -reporter=gitlab-mr-discussion -level=info || true
+            | "$RD" -f=diff -name="prettier (suggestions)" -reporter=gitlab-mr-discussion -filter-mode=${REVIEWDOG_FILTER_MODE} -level=info || true
           else
             echo "[reviewdog] Skipping Prettier suggestions: token missing.";
           fi
@@ -220,7 +224,8 @@ advice:frontend:
         done
         if [ -n "$HAS_STYLELINT_CFG" ]; then
           ( cd "$FE_DIR" && npx -y stylelint -f json $REL_STYLE ) \
-          | "$RD" -f=stylelint -name="stylelint (advisory)" -reporter=gitlab-mr-discussion -filter-mode=diff_context -level=warning || true
+          | jq "map(if (.source|startswith(\"/\") or .source|startswith(\"application/frontend/\")) then . else .source = \"application/frontend/\" + .source end)" \
+          | ( cd "$CI_PROJECT_DIR" && "$RD" -f=stylelint -name="stylelint (advisory)" -reporter=gitlab-mr-discussion -filter-mode=${REVIEWDOG_FILTER_MODE} -level=warning ) || true
         else
           echo "Skip Stylelint: no config."
         fi
