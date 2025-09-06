@@ -164,7 +164,7 @@ advice:frontend:
         # Run ESLint from the frontend directory so plugins resolve against local node_modules
         if [ -n "$REVIEWDOG_GITLAB_API_TOKEN" ]; then
           ( cd "$FE_DIR" && npx eslint -c "$ESLINT_RC" -f unix --no-error-on-unmatched-pattern $REL_JS ) || true \
-            | ( cd "$FE_DIR" && "$RD" -tee -f=eslint -name="eslint (advisory)" -reporter=gitlab-mr-discussion -level=warning ) || true
+            | ( cd "$FE_DIR" && "$RD" -tee -f=eslint -name="eslint (advisory)" -reporter=gitlab-mr-discussion -filter-mode=diff_context -level=warning ) || true
         else
           echo "[reviewdog] Skipping ESLint comments: token missing.";
           ( cd "$FE_DIR" && npx eslint -c "$ESLINT_RC" -f unix --no-error-on-unmatched-pattern $REL_JS ) || true > /dev/null
@@ -220,7 +220,7 @@ advice:frontend:
         done
         if [ -n "$HAS_STYLELINT_CFG" ]; then
           ( cd "$FE_DIR" && npx -y stylelint -f json $REL_STYLE ) \
-          | "$RD" -f=stylelint -name="stylelint (advisory)" -reporter=gitlab-mr-discussion -level=warning || true
+          | "$RD" -f=stylelint -name="stylelint (advisory)" -reporter=gitlab-mr-discussion -filter-mode=diff_context -level=warning || true
         else
           echo "Skip Stylelint: no config."
         fi
