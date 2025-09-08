@@ -108,6 +108,14 @@ def _resolve_repo_file(filename: str, hint_dirs: list) -> Optional[str]:
             return c
     return None
 
+    # repo_root = os.getcwd()
+    # candidates.append(os.path.normpath(os.path.join(repo_root, norm)))
+    # candidates.append(os.path.normpath(os.path.join(repo_root, "application", "backend", "src", norm)))
+    # for c in candidates:
+    #     if os.path.exists(c):
+    #         return c
+    # return None
+
 
 def _get_mr_diff_refs(project_id: str, merge_request_iid: str, token: str, server_base: str):
     """Fetch MR diff_refs (base_sha, start_sha, head_sha) to anchor inline comments reliably."""
